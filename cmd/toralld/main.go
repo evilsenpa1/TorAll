@@ -15,6 +15,7 @@ import (
 
 	"torall/internal/checks"
 	"torall/internal/config"
+	"torall/internal/dbusapi"
 	"torall/internal/dryrun"
 	"torall/internal/engine"
 	"torall/internal/firewall"
@@ -31,6 +32,7 @@ func main() {
 	stateDir := flag.String("state-dir", "/var/lib/torall", "directory for persisted state")
 	dryRun := flag.Bool("dry-run", false, "use fake Tor and firewall backends; changes nothing")
 	logLevel := flag.String("log-level", "info", "debug, info, warn or error")
+	dbusMode := flag.String("dbus", "auto", "system, session or none")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -75,6 +77,30 @@ func main() {
 	}
 	defer eng.Close()
 
+	mode := *dbusMode
+	if mode == "auto" {
+		if *dryRun {
+			mode = "none"
+		} else {
+			mode = "system"
+		}
+	}
+	if mode != "none" && mode != "system" && mode != "session" {
+		log.Error("invalid --dbus value", "value", mode)
+		os.Exit(2)
+	}
+	if mode != "none" {
+		var auth dbusapi.Authorizer = dbusapi.NewPolkit()
+		if *dryRun || mode == "session" {
+			auth = dbusapi.AllowAll{}
+		}
+		svc := &dbusapi.Service{Ctrl: eng, Auth: auth, Log: log}
+		if err := svc.Start(ctx, mode); err != nil {
+			// Keep the root-only socket usable even if D-Bus is unavailable.
+			log.Error("dbus service failed", "err", err)
+		}
+	}
+
 	handler := func(reqCtx context.Context, req ipc.Request) ipc.Response {
 		switch req.Command {
 		case "on":
@@ -115,6 +141,7 @@ func main() {
 		"socket", *socketPath,
 		"state_dir", *stateDir,
 		"instance", cfg.Instance,
+		"dbus", mode,
 	)
 
 	errCh := make(chan error, 1)
