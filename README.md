@@ -3,9 +3,13 @@
 Один переключатель: включить или выключить прозрачный Tor для всего трафика
 Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечного пользователя.
 
-**Текущий статус: M2.** Есть CLI и привилегированный демон:
-`on`, `off`, `status`, `confirm`, аварийный `restore`. GUI, `.deb` и polkit —
-следующие этапы. Применять и тестировать — только в VM.
+**Текущий статус: M3.** Прозрачный Tor, CLI и привилегированный демон:
+`on`, `off`, `status`, `confirm`, `newnym`, `check`, `logs`, аварийный
+`restore`. Управление — через system D-Bus + polkit без sudo; root-сокет
+остаётся fallback. Осталось: GUI (M5) и `.deb` (M4).
+
+Применение меняет реальные правила nftables. Перед включением прочитайте
+раздел «Откат».
 
 ---
 
@@ -62,11 +66,15 @@ sudo reboot
 
 ```bash
 sudo torall restore
-sudo systemctl disable --now torall torall-tor
+sudo systemctl disable --now torall torall-tor 2>/dev/null || true
 sudo rm -f /etc/systemd/system/torall*.service
 sudo rm -f /usr/bin/torall /usr/bin/toralld
+sudo rm -f /etc/dbus-1/system.d/org.torall.conf
+sudo rm -f /usr/share/polkit-1/actions/org.torall.policy
 sudo rm -rf /etc/torall /etc/tor/torall /var/lib/tor/torall /var/lib/torall
+sudo rm -rf /usr/lib/torall /usr/share/doc/torall
 sudo systemctl daemon-reload
+sudo systemctl reload dbus 2>/dev/null || true
 ```
 
 ### Что приложение меняет на диске
@@ -76,9 +84,10 @@ sudo systemctl daemon-reload
 | `/etc/tor/torall/torrc` | конфиг Tor | нет, пока unit не запущен |
 | `/var/lib/tor/torall/` | DataDirectory Tor | нет |
 | `/etc/torall/config.json` | настройки | нет |
-| `/var/lib/torall/state.json` | состояние демона | нет |
+| `/var/lib/torall/state.json`, `prev.json` | состояние демона | нет |
 | `torall-tor.service` | unit Tor | запускается только демоном |
 | `torall.service` | unit демона | не включён в автозапуск |
+| `/usr/lib/torall/on-failure.sh` | OnFailure guard | нет |
 | `/etc/dbus-1/system.d/org.torall.conf` | D-Bus policy | нет |
 | `/usr/share/polkit-1/actions/org.torall.policy` | polkit-действие | нет |
 | таблица `inet torall` | правила nftables в ядре | да, удаляется одной командой |
@@ -248,7 +257,7 @@ torall on
 5. `sudo systemctl stop torall-tor` → через пару секунд статус `degraded`,
    интернет пропадает, правила остаются.
 6. `torall off` → сеть возвращается, статус `off`.
-7. `sudo torall on`, затем `sudo kill -9 $(pidof toralld)` → systemd
+7. Если щит выключен — `torall on`, затем `sudo kill -9 $(pidof toralld)` → systemd
    перезапускает демон, состояние восстанавливается; при crash-loop
    срабатывает `torall-restore`.
 8. `sudo reboot` → сеть как была, защита выключена.
@@ -271,6 +280,30 @@ torall on
 - запуск демона после reboot → `off` (boot-id), сеть осталась прямой;
 - `restore` → чисто.
 
+### Проверено на хосте (M3)
+
+2026-12-03, Ubuntu 26.04:
+
+- `torall status` без sudo → `on`, D-Bus-сервис `org.torall.Control1` активен;
+- `torall newnym` без sudo → polkit разрешил, запрошены новые circuits;
+- `torall check` → `IsTor: true`, IPv6 blocked, HTTP 200;
+- `torall logs` и `status --json` работают;
+- policy-файлы установлены в `/etc/dbus-1/system.d` и
+  `/usr/share/polkit-1/actions`.
+
+---
+
+## Безопасность
+
+- root только у `toralld`; setuid-бинарников нет.
+- Только своя таблица `inet torall`; глобальный `flush ruleset` запрещён.
+- Управление: polkit `org.torall.control` (`allow_active=yes`) и root-сокет
+  0600 как fallback.
+- Телеметрии нет.
+- Прозрачный Tor не делает обычный браузер анонимным: fingerprint, cookies,
+  WebRTC остаются. Для анонимности — Tor Browser/Tails/Whonix.
+- Новые сборки лучше обкатывать в VM.
+
 ---
 
 ## Dry-run без root
@@ -284,6 +317,12 @@ make smoke
 Скрипт поднимает `toralld --dry-run` на временном сокете, выполняет
 `status → on --yes → status → off → status` и всё убирает. Ни nftables, ни
 systemd, ни `/etc` не затрагиваются.
+
+D-Bus-путь проверяется отдельно на приватном session bus:
+
+```bash
+make dbus-smoke
+```
 
 Вручную:
 
@@ -370,7 +409,6 @@ internal/engine/     state machine, rollback, reconcile
 internal/ipc/        Unix-сокет
 internal/dbusapi/    D-Bus service/client + polkit
 internal/checks/     exit IP, DNS, IPv6, HTTP timings
-internal/checks/     exit IP, DNS, IPv6
 internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run

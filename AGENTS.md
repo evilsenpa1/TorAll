@@ -131,6 +131,9 @@ sudo apt remove torall
   `/run/tor/...`, но **не** `/var/lib/tor-instances` и не `/run/tor-instances`.
   Поэтому шаблон `tor@` для своего инстанса требует правки AppArmor, а v1
   использует свою unit и пути внутри разрешённого дерева.
+- M3 проверен на хосте: system D-Bus `org.torall.Control1`, polkit-действие
+  `org.torall.control`; `torall status`, `newnym`, `check`, `logs` работают
+  без sudo.
 
 Эти факты перепроверять при смене дистрибутива/версии Tor.
 
@@ -197,16 +200,18 @@ TorAll/
     config/            # конфиг, дефолты, валидация
     torrc/             # генерация и проверка torrc
     firewall/          # генерация/применение/удаление nftables
-    dns/               # переключение resolved/resolv.conf + откат
-    sysctl/            # IPv6
+    dns/               # v2: локальный резолвер (позже)
+    sysctl/            # v2: IPv6 (позже)
     torctl/            # systemctl + ControlPort (bootstrap, статус)
     engine/            # state machine, reconciliation, rollback
-    ipc/               # M2: Unix-сокет; M3: D-Bus/polkit
+    ipc/               # Unix-сокет (root fallback)
+    dbusapi/           # system/session D-Bus + polkit
     checks/            # проверки утечек
     state/             # персистентное состояние и prev-state
   packaging/
     debian/            # или nfpm
     systemd/
+    dbus/
     polkit/
     apparmor/
   test/
@@ -346,19 +351,22 @@ v1 не пишет sysctl и не меняет конфиг ядра. IPv6 за�
 ### 5.5 Состояния
 
 ```
-OFF ──TurnOn──> ARMING ──ok──> ON
-  ^                │             │
-  │                └──fail──> ERROR
-  │                              │
-  └────────TurnOff───────────────┘
+OFF ──TurnOn──> ARMING ──ok──> PENDING_CONFIRM ──confirm──> ON
+  │                │                    │
+  │                └──fail──> ERROR      └──timeout/decline──> OFF
+  │
+  └──TurnOff──> OFF
 
 ON ──tor dies / check fail──> DEGRADED  (трафик заблокирован)
+DEGRADED ──tor recovered──> ON
 DEGRADED ──TurnOff──> OFF
 ```
 
 Инварианты:
 
-- `ON` выставляется только после всех проверок;
+- `ON` выставляется только после всех проверок и явного подтверждения;
+- `PENDING_CONFIRM` уже защищает трафик (таблица и Tor подняты), но `ON`
+  ещё не наступил; timeout/decline ведёт в `OFF`;
 - `DEGRADED` никогда не снимает блокировку;
 - `OFF` всегда удаляет таблицу и останавливает unit, даже если Tor уже мёртв;
 - состояние и «предыдущее состояние» лежат на диске
@@ -382,7 +390,7 @@ DEGRADED ──TurnOff──> OFF
 Выключение — обратный порядок: остановить unit, удалить таблицу. Каждый шаг
 идемпотентен. Постоянных изменений нет, поэтому откат не может «застрять».
 
-### 5.6.1 Текущая реализация (M2)
+### 5.6.1 Текущая реализация (M2–M3)
 
 Сделано на 2026-12-03:
 
@@ -400,14 +408,14 @@ DEGRADED ──TurnOff──> OFF
 - `--dry-run` и `make smoke` — полный цикл без root и без изменений;
 - тесты: engine, ipc (SO_PEERCRED), state, torctl, checks, torrc, nft в netns;
 - `newnym` — протокол проверен фейковым ControlPort-сервером и dry-run;
-- D-Bus-сервис и клиент проверены на session bus (`make dbus-smoke`);
-  polkit-обвязка (`pkcheck`) покрыта тестами; system bus проверяется на хосте
-  после установки policy;
+- D-Bus-сервис и клиент проверены на session bus (`make dbus-smoke`) и на
+  system bus хоста: `torall status`, `newnym`, `check`, `logs` без sudo;
+  polkit-обвязка (`pkcheck`) покрыта тестами;
 - проверено: `make check`, `make smoke`, `go test -race ./...`.
 
 Не сделано: GUI, `.deb`, man-страница, `--json` для всех команд, мосты,
-профили. System-bus/polkit проверяется на хосте после установки policy;
-на рабочей машине автором ничего не применялось.
+профили. M3 установлен и проверен на хосте пользователя 2026-12-03;
+на рабочей машине автором изменения не применялись.
 
 #### Проверено в KVM VM (Ubuntu 26.04.1, 2026-12-03)
 
@@ -519,7 +527,7 @@ DEGRADED ──TurnOff──> OFF
 ### M4. Пакетирование (3–5 дней)
 
 - [ ] `.deb` (nfpm или debian/), зависимости: tor, nftables
-- [ ] polkit-политика, D-Bus policy
+- [ ] упаковать polkit/D-Bus policy в .deb (файлы уже в packaging/, install-dev их ставит)
 - [ ] AppArmor для `toralld` и проверка `system_tor` на пути инстанса
 - [ ] корректный `postrm`: остановить unit, снять правила; DNS не трогали
 - [ ] тест установки/удаления на чистых Ubuntu и Kubuntu
@@ -557,7 +565,8 @@ DEGRADED ──TurnOff──> OFF
 - рендереры torrc/nft — golden-файлы;
 - валидация конфига и имён;
 - state machine: таблица переходов, запрещённые переходы;
-- парсинг bootstrap/ControlPort ответов.
+- парсинг bootstrap/ControlPort ответов;
+- D-Bus-сервис/клиент на session bus и обвязка `pkcheck`.
 
 ### 7.2 Интеграция
 
@@ -570,6 +579,8 @@ DEGRADED ──TurnOff──> OFF
 - suspend/resume, смена Wi-Fi/Ethernet, VPN;
 - Docker/libvirt present;
 - SSH-сессия: нет локаута;
+- D-Bus/polkit: активный пользователь разрешён, SSH/неактивная сессия — нет;
+- `torall check` и `torall logs` без root;
 - IPv6 on/off;
 - resolved stub on/off.
 
@@ -637,17 +648,20 @@ export PATH=/tmp/opencode/go-toolchain/go/bin:$PATH
 CI.)
 
 ```bash
-make check     # gofmt + vet + test
-make build     # bin/torall, bin/toralld
-make smoke     # end-to-end dry-run без root
+make check      # gofmt + vet + test
+make build      # bin/torall, bin/toralld
+make smoke      # end-to-end dry-run через Unix-сокет
+make dbus-smoke # end-to-end dry-run через session D-Bus
 ```
 
-Установка dev-сборки в VM (только VM, не рабочая машина):
+Установка dev-сборки (VM; на рабочей машине — осознанно, с готовым откатом):
 
 ```bash
 sudo ./packaging/install-dev.sh
 sudo systemctl start torall
-sudo torall doctor
+torall doctor
+torall status   # system D-Bus + polkit, без sudo
+torall check
 ```
 
 Проверка сгенерированного nft-файла (без применения):
@@ -666,9 +680,9 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | Q1 | Fyne или Wails окончательно | до M5 |
 | Q2 | Лицензия: GPL-3.0 или MIT | до первого публичного релиза |
 | Q3 | Автовключение при загрузке: по умолчанию off или on | до M4 |
-| Q4 | AllowLAN по умолчанию: off (безопаснее) или on (удобнее) | до M3 |
+| Q4 | AllowLAN по умолчанию | решено: false (безопаснее) |
 | Q5 | Нужен ли режим «Tor Browser» отдельно от щита | после M5 |
-| Q6 | Стратегия DNS v2: локальный резолвер или DoH | после M3 |
+| Q6 | Стратегия DNS v2: локальный резолвер или DoH | после M4 |
 | Q7 | Поддержка мостов/obfs4 в v1.1 | после M4 |
 
 ---
@@ -697,6 +711,8 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-03 | boot-id сбрасывает состояние после reboot | runtime-правила не переживают ребут; не блокируем сеть при старте демона |
 | 2026-12-03 | `newnym` только вручную, cooldown 10 с | авто-ротация рвёт соединения и не создаёт новую личность |
 | 2026-12-03 | D-Bus + polkit для управления | GUI/CLI без sudo; root-сокет остаётся fallback |
+| 2026-12-03 | M3 проверен на хосте | `status/newnym/check/logs` без sudo через system bus |
+| 2026-12-03 | AllowLAN=false зафиксирован | Q4 закрыт: безопаснее по умолчанию |
 | 2026-12-03 | `torall check` — клиентская диагностика | проверяет реальный путь пользователя и работает без root |
 | 2026-12-03 | приняты Angular/Conventional Commits | единый читаемый формат истории и ревью |
 
@@ -704,15 +720,16 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 
 ## 12. Критерии готовности v1
 
-- [ ] включается и выключается одной кнопкой из GUI и одной командой из CLI;
-- [ ] статус честный: ON только после проверок;
-- [ ] при падении Tor трафик блокируется, статус DEGRADED;
-- [ ] DNS, IPv6, UDP закрыты и проверены;
-- [ ] выключение полностью восстанавливает систему;
-- [ ] после reboot — предсказуемое состояние;
+- [x] включается и выключается одной командой из CLI;
+- [ ] включается и выключается одной кнопкой из GUI;
+- [x] статус честный: ON только после проверок;
+- [x] при падении Tor трафик блокируется, статус DEGRADED;
+- [x] DNS, IPv6, UDP закрыты и проверены;
+- [x] выключение полностью восстанавливает систему;
+- [x] после reboot — предсказуемое состояние;
 - [ ] `.deb` ставится/удаляется чисто на Ubuntu и Kubuntu;
 - [ ] документация с ограничениями доступна из UI;
-- [ ] интеграционные тесты зелёные в VM.
+- [x] интеграционные тесты зелёные в VM.
 
 ---
 
@@ -906,6 +923,7 @@ gofmt -l .
 go vet ./...
 go test ./...
 make check
+make dbus-smoke   # если менялся D-Bus/polkit
 git diff --check
 git status
 ```
@@ -936,5 +954,6 @@ git status
 - [ ] тело объясняет «зачем/почему», а не пересказывает дифф;
 - [ ] `BREAKING CHANGE` и issues — в футере;
 - [ ] `make check` зелёный;
+- [ ] при изменениях D-Bus — `make dbus-smoke` зелёный;
 - [ ] в коммит не попали `bin/`, секреты и временные файлы;
 - [ ] сообщение на английском.
