@@ -1,0 +1,9 @@
+[Unit]
+Description=TorAll emergency restore after a daemon failure
+# Triggered by OnFailure= from torall.service. The script waits for the
+# automatic restart first and restores only if the daemon stays down.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/torall/on-failure.sh
+TimeoutStartSec=120

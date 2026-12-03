@@ -1,0 +1,38 @@
+[Unit]
+Description=TorAll control daemon
+Documentation=file:///usr/share/doc/torall/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=30
+# If the daemon crash-loops, open the network instead of locking the user out.
+OnFailure=torall-restore.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/toralld --config /etc/torall/config.json
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=30
+TimeoutStopSec=15
+UMask=0077
+
+RuntimeDirectory=torall
+RuntimeDirectoryMode=0700
+StateDirectory=torall
+StateDirectoryMode=0700
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/tor /var/lib/tor /var/lib/torall /run/torall
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# No [Install] on purpose: v1 must not autostart. Start it manually.

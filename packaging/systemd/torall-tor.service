@@ -1,0 +1,37 @@
+[Unit]
+Description=TorAll Tor instance
+Documentation=file:///usr/share/doc/torall/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=debian-tor
+Group=debian-tor
+UMask=0077
+
+ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/tor/torall
+ExecStartPre=/usr/bin/tor --verify-config -f /etc/tor/torall/torrc
+ExecStart=/usr/bin/tor -f /etc/tor/torall/torrc
+
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tor/torall
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+
+# No [Install] on purpose: v1 must not autostart. Start it manually.

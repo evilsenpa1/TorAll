@@ -1,0 +1,8 @@
+{
+  "instance": "torall",
+  "trans_port": 9040,
+  "dns_port": 9053,
+  "control_port": 9051,
+  "virtual_network": "10.192.0.0/10",
+  "allow_lan": false
+}
