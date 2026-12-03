@@ -1,7 +1,7 @@
 [Unit]
 Description=TorAll control daemon
 Documentation=file:///usr/share/doc/torall/README.md
-After=network-online.target
+After=network-online.target dbus.service
 Wants=network-online.target
 StartLimitBurst=5
 StartLimitIntervalSec=30
