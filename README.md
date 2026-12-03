@@ -79,6 +79,8 @@ sudo systemctl daemon-reload
 | `/var/lib/torall/state.json` | состояние демона | нет |
 | `torall-tor.service` | unit Tor | запускается только демоном |
 | `torall.service` | unit демона | не включён в автозапуск |
+| `/etc/dbus-1/system.d/org.torall.conf` | D-Bus policy | нет |
+| `/usr/share/polkit-1/actions/org.torall.policy` | polkit-действие | нет |
 | таблица `inet torall` | правила nftables в ядре | да, удаляется одной командой |
 
 В v1 **не трогаются**: `/etc/tor/torrc`, `/etc/resolv.conf`,
@@ -89,7 +91,10 @@ sudo systemctl daemon-reload
 ## Как это работает
 
 ```
-torall (CLI) ── Unix socket 0600, uid 0 ──> toralld (root, systemd)
+torall (CLI) ── D-Bus + polkit (обычный пользователь) ──┐
+              └─ Unix socket 0600, uid 0 (root) ────────┤
+                                                       ▼
+                                              toralld (root, systemd)
                                               │
                           ┌───────────────────┼───────────────────┐
                           ▼                   ▼                   ▼
@@ -148,30 +153,48 @@ torall plan --out /tmp/torall-plan
 # Проверить окружение (можно без root)
 torall doctor
 
-# Включить. Требует root: сокет демона root-only.
-sudo torall on
-sudo torall on --yes          # без интерактивного подтверждения
-sudo torall on --allow-remote # осознанно, по SSH
+# Включить. На активном десктопе — без sudo, через D-Bus/polkit.
+torall on
+torall on --yes          # без интерактивного подтверждения
+torall on --allow-remote # осознанно, по SSH (обычно нужен sudo)
 
 # Статус
-sudo torall status
-sudo torall status --json
+torall status
+torall status --json
 
 # Подтвердить, что оставляем включённым
-sudo torall confirm
+torall confirm
 
 # Попросить Tor построить новые цепочки для новых соединений
-sudo torall newnym
+torall newnym
+
+# Диагностика: exit IP, DNS, IPv6, HTTP-задержки
+torall check
+torall check --json
+torall logs -n 50
 
 # Выключить
-sudo torall off
+torall off
 
-# Аварийно снять всё
+# Аварийно снять всё (нужен root)
 sudo torall restore
 ```
 
 `on` возвращается сразу после старта операции и печатает финальный статус.
 В интерактивном терминале он спросит `Keep it? [y/N]`.
+
+На активном локальном десктопе polkit разрешает управление без пароля
+(`allow_active=yes`). По SSH сессия неактивна, поэтому D-Bus-вызов будет
+отклонён; используйте локальную консоль или `sudo torall on --allow-remote`.
+Root всегда может пользоваться Unix-сокетом: `sudo torall ...`.
+
+Транспорт можно выбрать явно:
+
+```bash
+torall status --dbus=system   # system bus + polkit
+torall status --dbus=none     # только root-сокет
+torall status --socket /tmp/torall.sock --dbus=none  # dry-run
+```
 
 ### Смена цепочки
 
@@ -190,14 +213,16 @@ sudo torall restore
 
 ---
 
-## Установка в VM (M2)
+## Установка (M3)
 
 ```bash
 make build
+sudo systemctl stop torall 2>/dev/null || true
 sudo ./packaging/install-dev.sh
 sudo systemctl start torall
-sudo torall doctor
-sudo torall on
+torall doctor
+torall status        # без sudo для активного пользователя
+torall on
 ```
 
 `install-dev.sh` кладёт:
@@ -207,23 +232,29 @@ sudo torall on
   `torall-restore.service`
 - `/etc/torall/config.json` (если файла ещё нет)
 - `/etc/tor/torall/`
+- `/etc/dbus-1/system.d/org.torall.conf`
+- `/usr/share/polkit-1/actions/org.torall.policy`
+- `/usr/lib/torall/on-failure.sh`
 
-Он **не** запускает и **не** включает сервисы. Это делаете вы.
+Он **не** запускает и **не** включает сервисы. Это делаете вы. Скрипт
+перезагружает D-Bus-политику, если `dbus` активен.
 
 ### Ручной чек-лист (в VM)
 
-1. `sudo torall on`, подтвердить, `sudo torall status` → `on`.
+1. `torall on`, подтвердить, `torall status` → `on`.
 2. `curl -sS https://check.torproject.org/api/ip` → `"IsTor": true`.
 3. `curl -6 -sS https://ifconfig.me` → ошибка/таймаут.
 4. Открыть сайт в браузере → работает, но медленнее.
 5. `sudo systemctl stop torall-tor` → через пару секунд статус `degraded`,
    интернет пропадает, правила остаются.
-6. `sudo torall off` → сеть возвращается, статус `off`.
+6. `torall off` → сеть возвращается, статус `off`.
 7. `sudo torall on`, затем `sudo kill -9 $(pidof toralld)` → systemd
    перезапускает демон, состояние восстанавливается; при crash-loop
    срабатывает `torall-restore`.
 8. `sudo reboot` → сеть как была, защита выключена.
 9. `sudo torall restore` → чистое состояние.
+
+Для D-Bus-проверки без root: `make dbus-smoke` (session bus, dry-run).
 
 **Не проверяйте это на рабочей машине.** Для опытов — VM с снапшотом.
 
@@ -308,17 +339,21 @@ systemd, ни `/etc` не затрагиваются.
 ## Тесты
 
 ```bash
-make check   # gofmt + vet + go test
-make smoke   # end-to-end dry-run
+make check      # gofmt + vet + go test
+make smoke      # end-to-end dry-run через Unix-сокет
+make dbus-smoke # end-to-end dry-run через session D-Bus
 ```
 
 - `internal/engine` — переходы состояний, откат, confirm-timeout,
   reconcile, recovery после падения.
 - `internal/torctl` — протокол ControlPort (AUTHENTICATE/GETINFO).
 - `internal/ipc` — Unix-сокет, SO_PEERCRED, отказ чужому UID.
+- `internal/dbusapi` — system/session D-Bus, polkit через `pkcheck`,
+  отказ при неавторизованном вызове.
 - `internal/torrc` — реальный `tor --verify-config`.
 - `internal/firewall` — парсинг `nft` в приватном netns (`unshare -rn`).
 - `internal/state` — атомарная запись и fallback на `prev.json`.
+- `internal/checks` — `torall check`: exit IP, DNS, IPv6, HTTP timings.
 
 ---
 
@@ -333,12 +368,14 @@ internal/firewall/   генерация и применение nftables
 internal/torctl/     systemd + ControlPort
 internal/engine/     state machine, rollback, reconcile
 internal/ipc/        Unix-сокет
+internal/dbusapi/    D-Bus service/client + polkit
+internal/checks/     exit IP, DNS, IPv6, HTTP timings
 internal/checks/     exit IP, DNS, IPv6
 internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run
-packaging/           systemd units, config, install-dev.sh
-scripts/             dry-run smoke, emergency restore
+packaging/           systemd units, config, D-Bus/polkit policy, installer
+scripts/             socket/D-Bus smoke, emergency restore
 ```
 
 План и решения — в `AGENTS.md` в корне workspace. В репозитории лежит

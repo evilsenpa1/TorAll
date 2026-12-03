@@ -53,7 +53,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D2 | Ядро и CLI — Go | зафиксировано |
 | D3 | GUI — отдельный непривилегированный процесс на Go; стартуем с Fyne, Wails — запасной вариант | зафиксировано |
 | D4 | Никакого setuid. root только у `toralld` под systemd | зафиксировано |
-| D5 | IPC: M2 — Unix-сокет только для root; M3 — D-Bus + polkit | скорректировано |
+| D5 | IPC: system D-Bus + polkit для активного пользователя; root-сокет как fallback | выполнено в M3 |
 | D6 | Firewall — только nftables, одна таблица `inet torall` | зафиксировано |
 | D7 | v1: своя unit `torall-tor.service`, пользователь `debian-tor`, данные `/var/lib/tor/<instance>`, конфиг `/etc/tor/<instance>/torrc` | скорректировано |
 | D8 | Конфиг инстанса — `/etc/tor/<instance>/torrc` | скорректировано |
@@ -168,7 +168,7 @@ sudo apt remove torall
 
 - `toralld` — единственный процесс с root. Владеет состоянием, генерирует
   конфиги, применяет правила, проверяет результат, откатывается.
-- `torall` — CLI, в M2 клиент root-only Unix-сокета; в M3 добавится D-Bus.
+- `torall` — CLI: system D-Bus + polkit для обычного пользователя, root-only Unix-сокет как fallback.
 - `torall-gui` — трей и окно, тонкий клиент D-Bus.
 - `torall-tor.service` — наш Tor-инстанс под уже существующим `debian-tor`.
 - `systemd-resolved` — **не трогаем**; nftables заворачивает UDP/53 в DNSPort.
@@ -387,7 +387,10 @@ DEGRADED ──TurnOff──> OFF
 Сделано на 2026-12-03:
 
 - `toralld` — state machine, reconcile, confirm-timeout, recovery;
-- `torall on/off/status/confirm/newnym` — через root-only Unix-сокет;
+- `torall on/off/status/confirm/newnym` — через system D-Bus + polkit или
+  root-only Unix-сокет (fallback);
+- `torall check` — exit IP, DNS, IPv6, HTTP timings;
+- `torall logs` — последние строки журнала;
 - `torall plan/doctor/restore` — без демона;
 - nftables apply/remove/present; Tor запускается только после блокировки;
 - ControlPort-клиент: AUTHENTICATE + GETINFO bootstrap;
@@ -397,10 +400,14 @@ DEGRADED ──TurnOff──> OFF
 - `--dry-run` и `make smoke` — полный цикл без root и без изменений;
 - тесты: engine, ipc (SO_PEERCRED), state, torctl, checks, torrc, nft в netns;
 - `newnym` — протокол проверен фейковым ControlPort-сервером и dry-run;
+- D-Bus-сервис и клиент проверены на session bus (`make dbus-smoke`);
+  polkit-обвязка (`pkcheck`) покрыта тестами; system bus проверяется на хосте
+  после установки policy;
 - проверено: `make check`, `make smoke`, `go test -race ./...`.
 
-Не сделано: GUI, `.deb`, polkit/D-Bus, мосты, профили. На рабочей машине
-ничего не применялось.
+Не сделано: GUI, `.deb`, man-страница, `--json` для всех команд, мосты,
+профили. System-bus/polkit проверяется на хосте после установки policy;
+на рабочей машине автором ничего не применялось.
 
 #### Проверено в KVM VM (Ubuntu 26.04.1, 2026-12-03)
 
@@ -428,6 +435,9 @@ DEGRADED ──TurnOff──> OFF
 - `OnFailure=torall-restore.service` запускает guard: он ждёт 30–35 с,
   проверяет, что демон отвечает, и снимает защиту только если тот не поднялся;
   одиночное падение не открывает трафик;
+- D-Bus-мутации разрешены polkit-действием `org.torall.control`:
+  `allow_active=yes`, `allow_inactive=no`; SSH-сессия неактивна и получает
+  отказ, локальный пользователь — без пароля;
 - `torall restore` работает без демона и без валидного конфига.
 
 ### 5.8 Проверки («Проверить защиту»)
@@ -435,6 +445,8 @@ DEGRADED ──TurnOff──> OFF
 - `https://check.torproject.org/api/ip` → `IsTor: true`;
 - DNS-запрос через системный резолвер → отвечает;
 - IPv6: попытка соединения наружу → недоступно;
+- `torall check` делает это вручную и показывает exit IP, DNS/IPv6 и
+  HTTP timings;
 - UDP: пробный пакет → нет ответа;
 - `ss -tunp`: нет established-соединений с внешними адресами, кроме процессов
   Tor;
@@ -496,10 +508,11 @@ DEGRADED ──TurnOff──> OFF
 
 - [x] базовые `on`, `off`, `status`, `confirm` через Unix-сокет (M2)
 - [x] `torall newnym` — ручная смена цепочек через `SIGNAL NEWNYM`
-- [ ] D-Bus + polkit для непривилегированного GUI
-- [ ] команда `check` и `logs`
-- [ ] коды возврата и `--json` для всех команд
-- [ ] man-страница/`--help`
+- [x] D-Bus + polkit для непривилегированного GUI и CLI
+- [x] команды `check` и `logs`
+- [x] `--json` для `status` и `check`
+- [ ] `--json` для остальных команд
+- [ ] man-страница (сейчас есть `--help`)
 
 **Готово, когда:** полный цикл управляется только CLI, без GUI.
 
@@ -683,6 +696,8 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-03 | M2 проверен в KVM VM | on/off, fail-closed, kill -9, guard, reboot |
 | 2026-12-03 | boot-id сбрасывает состояние после reboot | runtime-правила не переживают ребут; не блокируем сеть при старте демона |
 | 2026-12-03 | `newnym` только вручную, cooldown 10 с | авто-ротация рвёт соединения и не создаёт новую личность |
+| 2026-12-03 | D-Bus + polkit для управления | GUI/CLI без sudo; root-сокет остаётся fallback |
+| 2026-12-03 | `torall check` — клиентская диагностика | проверяет реальный путь пользователя и работает без root |
 | 2026-12-03 | приняты Angular/Conventional Commits | единый читаемый формат истории и ревью |
 
 ---
