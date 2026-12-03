@@ -20,7 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"torall/internal/checks"
 	"torall/internal/config"
+	"torall/internal/dbusapi"
 	"torall/internal/doctor"
 	"torall/internal/engine"
 	"torall/internal/firewall"
@@ -60,6 +62,10 @@ func main() {
 		code = cmdConfirm(os.Args[2:])
 	case "newnym":
 		code = cmdNewNym(os.Args[2:])
+	case "check":
+		code = cmdCheck(os.Args[2:])
+	case "logs":
+		code = cmdLogs(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("torall %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 	case "help", "-h", "--help":
@@ -84,6 +90,8 @@ Commands:
   status    show the current state
   confirm   keep the shield after it was enabled
   newnym    request fresh Tor circuits for new connections
+  check     show exit IP, DNS, IPv6 and HTTP timings
+  logs      show recent daemon and Tor journal lines
   plan      render torrc and nftables rules; applies nothing
   doctor    check the environment and explain what is missing
   restore   emergency: stop the daemon, remove the firewall, stop Tor
@@ -311,10 +319,88 @@ func cmdRestore(args []string) int {
 	return 0
 }
 
+type ctl interface {
+	Status(context.Context) (engine.Status, error)
+	TurnOn(context.Context, bool, bool) (engine.Status, error)
+	TurnOff(context.Context) (engine.Status, error)
+	Confirm(context.Context) (engine.Status, error)
+	NewNym(context.Context) (engine.Status, error)
+}
+
+type socketClient struct {
+	path string
+}
+
+func (s socketClient) call(ctx context.Context, req ipc.Request) (engine.Status, error) {
+	resp, err := ipc.Call(ctx, s.path, req)
+	if err != nil {
+		return engine.Status{}, fmt.Errorf("connect to %s: %w", s.path, err)
+	}
+	if !resp.OK {
+		return engine.Status{}, errors.New(resp.Error)
+	}
+	if resp.Status == nil {
+		return engine.Status{}, errors.New("daemon returned no status")
+	}
+	return *resp.Status, nil
+}
+
+func (s socketClient) Status(ctx context.Context) (engine.Status, error) {
+	return s.call(ctx, ipc.Request{Command: "status"})
+}
+
+func (s socketClient) TurnOn(ctx context.Context, remote, allowRemote bool) (engine.Status, error) {
+	return s.call(ctx, ipc.Request{Command: "on", Remote: remote, AllowRemote: allowRemote})
+}
+
+func (s socketClient) TurnOff(ctx context.Context) (engine.Status, error) {
+	return s.call(ctx, ipc.Request{Command: "off"})
+}
+
+func (s socketClient) Confirm(ctx context.Context) (engine.Status, error) {
+	return s.call(ctx, ipc.Request{Command: "confirm"})
+}
+
+func (s socketClient) NewNym(ctx context.Context) (engine.Status, error) {
+	return s.call(ctx, ipc.Request{Command: "newnym"})
+}
+
+// newClient picks D-Bus for unprivileged users and the root-only socket for
+// root or an explicitly supplied dry-run socket.
+func newClient(socket, mode string) (ctl, error) {
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode == "auto" {
+		if os.Geteuid() != 0 && socket == defaultSocket {
+			mode = "system"
+		} else {
+			mode = "none"
+		}
+	}
+
+	switch mode {
+	case "system", "session":
+		c, err := dbusapi.Dial(mode)
+		if err != nil {
+			return nil, fmt.Errorf("cannot connect to the %s D-Bus: %w", mode, err)
+		}
+		return c, nil
+	case "none":
+		if os.Geteuid() != 0 && socket == defaultSocket {
+			return nil, errors.New("the control socket is root-only; run with sudo or use --dbus=system")
+		}
+		return socketClient{path: socket}, nil
+	default:
+		return nil, fmt.Errorf("invalid --dbus value %q (auto|system|session|none)", mode)
+	}
+}
+
 func cmdOn(args []string) int {
 	fs := flag.NewFlagSet("on", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	allowRemote := fs.Bool("allow-remote", false, "allow enabling over SSH")
 	yes := fs.Bool("yes", false, "confirm immediately after the shield is applied")
 	timeout := fs.Duration("timeout", 180*time.Second, "how long to wait for bootstrap")
@@ -322,8 +408,9 @@ func cmdOn(args []string) int {
 		return 2
 	}
 
-	if !checkSocketAccess(*socket) {
-		return 1
+	c, err := newClient(*socket, *dbusMode)
+	if err != nil {
+		return reportCallError(err)
 	}
 
 	remote := isRemoteSession()
@@ -336,24 +423,14 @@ func cmdOn(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	resp, err := ipc.Call(ctx, *socket, ipc.Request{
-		Command:     "on",
-		Remote:      remote,
-		AllowRemote: *allowRemote,
-	})
-	if err != nil {
-		return reportCallError(*socket, err)
-	}
-	if !resp.OK {
-		fmt.Fprintln(os.Stderr, "error:", resp.Error)
-		return 1
+	if _, err := c.TurnOn(ctx, remote, *allowRemote); err != nil {
+		return reportCallError(err)
 	}
 
 	fmt.Println("Arming: blocking traffic, starting Tor and waiting for bootstrap...")
-	st, err := waitForPhase(ctx, *socket, time.Second)
+	st, err := waitForPhase(ctx, c, time.Second)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return 1
+		return reportCallError(err)
 	}
 
 	switch st.Phase {
@@ -364,7 +441,7 @@ func cmdOn(args []string) int {
 	case "pending_confirm":
 		if *yes || !isTerminal() {
 			if *yes {
-				return doConfirm(ctx, *socket, st)
+				return doConfirm(ctx, c)
 			}
 			fmt.Println("Shield is applied and waiting for confirmation.")
 			fmt.Printf("Run `torall confirm` within %ds to keep it, or `torall off` to roll back.\n", st.ConfirmSecondsLeft)
@@ -377,9 +454,9 @@ func cmdOn(args []string) int {
 		_, _ = fmt.Fscanln(os.Stdin, &answer)
 		answer = strings.ToLower(strings.TrimSpace(answer))
 		if answer == "y" || answer == "yes" || answer == "д" || answer == "да" {
-			return doConfirm(ctx, *socket, st)
+			return doConfirm(ctx, c)
 		}
-		return doOff(ctx, *socket)
+		return doOff(ctx, c)
 	default:
 		fmt.Fprintf(os.Stderr, "enable did not finish: phase=%s error=%s\n", st.Phase, st.LastError)
 		printStatus(st)
@@ -391,35 +468,37 @@ func cmdOff(args []string) int {
 	fs := flag.NewFlagSet("off", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	if !checkSocketAccess(*socket) {
-		return 1
+	c, err := newClient(*socket, *dbusMode)
+	if err != nil {
+		return reportCallError(err)
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	return doOff(ctx, *socket)
+	return doOff(ctx, c)
 }
 
 func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	if !checkSocketAccess(*socket) {
-		return 1
-	}
-
-	st, err := getStatus(context.Background(), *socket)
+	c, err := newClient(*socket, *dbusMode)
 	if err != nil {
-		return reportCallError(*socket, err)
+		return reportCallError(err)
+	}
+	st, err := c.Status(context.Background())
+	if err != nil {
+		return reportCallError(err)
 	}
 
 	if *asJSON {
@@ -439,28 +518,23 @@ func cmdConfirm(args []string) int {
 	fs := flag.NewFlagSet("confirm", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	if !checkSocketAccess(*socket) {
-		return 1
+	c, err := newClient(*socket, *dbusMode)
+	if err != nil {
+		return reportCallError(err)
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	resp, err := ipc.Call(ctx, *socket, ipc.Request{Command: "confirm"})
+	st, err := c.Confirm(ctx)
 	if err != nil {
-		return reportCallError(*socket, err)
-	}
-	if !resp.OK {
-		fmt.Fprintln(os.Stderr, "error:", resp.Error)
-		return 1
+		return reportCallError(err)
 	}
 	fmt.Println("Shield confirmed.")
-	if resp.Status != nil {
-		printStatus(*resp.Status)
-	}
+	printStatus(st)
 	return 0
 }
 
@@ -468,88 +542,111 @@ func cmdNewNym(args []string) int {
 	fs := flag.NewFlagSet("newnym", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if !checkSocketAccess(*socket) {
-		return 1
-	}
 
+	c, err := newClient(*socket, *dbusMode)
+	if err != nil {
+		return reportCallError(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	resp, err := ipc.Call(ctx, *socket, ipc.Request{Command: "newnym"})
+	st, err := c.NewNym(ctx)
 	if err != nil {
-		return reportCallError(*socket, err)
-	}
-	if !resp.OK {
-		fmt.Fprintln(os.Stderr, "error:", resp.Error)
-		return 1
+		return reportCallError(err)
 	}
 
 	fmt.Println("Requested new Tor circuits.")
 	fmt.Println("Existing tabs/connections keep their old circuits; reload the page or open a new tab.")
 	fmt.Println("The exit may stay the same; repeat after 10 seconds if you need a different one.")
-	if resp.Status != nil {
-		printStatus(*resp.Status)
-	}
+	printStatus(st)
 	return 0
 }
 
-func doConfirm(ctx context.Context, socket string, st engine.Status) int {
-	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "confirm"})
-	if err != nil {
-		return reportCallError(socket, err)
+func cmdCheck(args []string) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
+	timeout := fs.Duration("timeout", 60*time.Second, "check timeout")
+	if err := fs.Parse(args); err != nil {
+		return 2
 	}
-	if !resp.OK {
-		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	r := checks.New().Diagnose(ctx)
+
+	if *asJSON {
+		b, err := json.MarshalIndent(r, "", "  ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		fmt.Println(string(b))
+	} else {
+		printReport(r)
+	}
+
+	if !r.IsTor || !r.DNSOK || !r.IPv6Blocked {
 		return 1
 	}
-	fmt.Println("Shield is ON.")
-	if resp.Status != nil {
-		printStatus(*resp.Status)
-	} else {
-		printStatus(st)
-	}
 	return 0
 }
 
-func doOff(ctx context.Context, socket string) int {
-	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "off"})
-	if err != nil {
-		return reportCallError(socket, err)
+func cmdLogs(args []string) int {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	var lines int
+	fs.IntVar(&lines, "lines", 50, "number of journal lines")
+	fs.IntVar(&lines, "n", 50, "alias for -lines")
+	if err := fs.Parse(args); err != nil {
+		return 2
 	}
-	if !resp.OK {
-		fmt.Fprintln(os.Stderr, "error:", resp.Error)
-		if resp.Status != nil {
-			printStatus(*resp.Status)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "journalctl", "-u", "torall", "-u", "torall-tor", "-n", strconv.Itoa(lines), "--no-pager")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "If journal access is denied, run with sudo or add your user to the adm group.")
+		if len(out) > 0 {
+			fmt.Fprint(os.Stderr, string(out))
 		}
 		return 1
 	}
-	fmt.Println("Shield is OFF.")
-	if resp.Status != nil {
-		printStatus(*resp.Status)
-	}
+	fmt.Print(string(out))
 	return 0
 }
 
-func getStatus(ctx context.Context, socket string) (engine.Status, error) {
-	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "status"})
+func doConfirm(ctx context.Context, c ctl) int {
+	st, err := c.Confirm(ctx)
 	if err != nil {
-		return engine.Status{}, err
+		return reportCallError(err)
 	}
-	if !resp.OK {
-		return engine.Status{}, errors.New(resp.Error)
+	fmt.Println("Shield is ON.")
+	printStatus(st)
+	return 0
+}
+
+func doOff(ctx context.Context, c ctl) int {
+	st, err := c.TurnOff(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		printStatus(st)
+		return 1
 	}
-	if resp.Status == nil {
-		return engine.Status{}, errors.New("daemon returned no status")
-	}
-	return *resp.Status, nil
+	fmt.Println("Shield is OFF.")
+	printStatus(st)
+	return 0
 }
 
 // waitForPhase polls until the engine leaves ARMING.
-func waitForPhase(ctx context.Context, socket string, every time.Duration) (engine.Status, error) {
+func waitForPhase(ctx context.Context, c ctl, every time.Duration) (engine.Status, error) {
 	for {
-		st, err := getStatus(ctx, socket)
+		st, err := c.Status(ctx)
 		if err != nil {
 			return engine.Status{}, err
 		}
@@ -581,22 +678,51 @@ func printStatus(st engine.Status) {
 	}
 }
 
-func reportCallError(socket string, err error) int {
-	fmt.Fprintf(os.Stderr, "cannot reach toralld at %s: %v\n", socket, err)
-	fmt.Fprintln(os.Stderr, "Is it running? Try: sudo systemctl start torall")
-	return 1
+func printReport(r checks.Report) {
+	fmt.Printf("exit IP:         %s\n", r.ExitIP)
+	fmt.Printf("is tor:          %t\n", r.IsTor)
+	fmt.Printf("tor check:       %d ms\n", r.TorCheckMS)
+	if r.TorError != "" {
+		fmt.Printf("tor error:       %s\n", r.TorError)
+	}
+	fmt.Printf("dns %-14s %s, %d ms\n", r.DNSName, okText(r.DNSOK), r.DNSMS)
+	if r.DNSError != "" {
+		fmt.Printf("dns error:       %s\n", r.DNSError)
+	}
+	fmt.Printf("ipv6:            %s, %d ms\n", blockedText(r.IPv6Blocked), r.IPv6MS)
+	if r.HTTPURL != "" {
+		if r.HTTPError != "" {
+			fmt.Printf("http:            %s: %s\n", r.HTTPURL, r.HTTPError)
+		} else {
+			fmt.Printf("http:            %s: %d, ttfb %d ms, total %d ms\n", r.HTTPURL, r.HTTPStatus, r.HTTPTTFBMS, r.HTTPTotalMS)
+		}
+	}
+	if !r.IsTor {
+		fmt.Println("warning: traffic does not look like Tor (shield is off or traffic is leaking)")
+	}
+	if !r.IPv6Blocked {
+		fmt.Println("warning: IPv6 is not blocked")
+	}
 }
 
-// checkSocketAccess stops a confusing "permission denied" when the root-only
-// socket is used without sudo. A custom --socket (for example a dry-run one)
-// is allowed for the current user.
-func checkSocketAccess(socket string) bool {
-	if os.Geteuid() == 0 || socket != defaultSocket {
-		return true
+func okText(v bool) string {
+	if v {
+		return "ok"
 	}
-	fmt.Fprintln(os.Stderr, "The control socket is root-only. Run this command with sudo:")
-	fmt.Fprintln(os.Stderr, "  sudo torall ...")
-	return false
+	return "FAIL"
+}
+
+func blockedText(v bool) string {
+	if v {
+		return "blocked"
+	}
+	return "NOT BLOCKED"
+}
+
+func reportCallError(err error) int {
+	fmt.Fprintln(os.Stderr, "error:", err)
+	fmt.Fprintln(os.Stderr, "Is toralld running? Try: sudo systemctl start torall")
+	return 1
 }
 
 func isRemoteSession() bool {

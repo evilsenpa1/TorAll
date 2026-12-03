@@ -2,7 +2,7 @@ GO ?= go
 BIN ?= bin
 CGO_ENABLED ?= 0
 
-.PHONY: all build test smoke fmt fmt-check vet check clean
+.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check clean
 
 all: build
 
@@ -15,6 +15,9 @@ test:
 
 smoke: build
 	./scripts/dryrun-smoke.sh
+
+dbus-smoke: build
+	./scripts/dbus-smoke.sh
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './.git/*')
