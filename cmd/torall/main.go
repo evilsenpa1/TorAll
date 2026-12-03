@@ -1,0 +1,631 @@
+// Command torall is the TorAll CLI.
+//
+// `plan` and `doctor` work without the daemon. `on/off/status/confirm` talk to
+// toralld over its root-only Unix socket. `restore` is the emergency path and
+// deliberately does not need the daemon.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"torall/internal/config"
+	"torall/internal/doctor"
+	"torall/internal/engine"
+	"torall/internal/firewall"
+	"torall/internal/ipc"
+	"torall/internal/torrc"
+)
+
+const (
+	version       = "0.2.0-dev"
+	defaultSocket = "/run/torall/control.sock"
+	// previewUID is used only when rendering a plan before the tor package
+	// exists. It is "nobody", never root, and never applied.
+	previewUID uint32 = 65534
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	var code int
+	switch os.Args[1] {
+	case "plan":
+		code = cmdPlan(os.Args[2:])
+	case "doctor":
+		code = cmdDoctor(os.Args[2:])
+	case "restore":
+		code = cmdRestore(os.Args[2:])
+	case "on":
+		code = cmdOn(os.Args[2:])
+	case "off":
+		code = cmdOff(os.Args[2:])
+	case "status":
+		code = cmdStatus(os.Args[2:])
+	case "confirm":
+		code = cmdConfirm(os.Args[2:])
+	case "newnym":
+		code = cmdNewNym(os.Args[2:])
+	case "version", "-v", "--version":
+		fmt.Printf("torall %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		usage()
+		code = 2
+	}
+	os.Exit(code)
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `TorAll — one-switch transparent Tor shield for Ubuntu/Kubuntu.
+
+Usage:
+  torall <command> [flags]
+
+Commands:
+  on        enable the shield (then confirm within 60s)
+  off       disable it and restore networking
+  status    show the current state
+  confirm   keep the shield after it was enabled
+  newnym    request fresh Tor circuits for new connections
+  plan      render torrc and nftables rules; applies nothing
+  doctor    check the environment and explain what is missing
+  restore   emergency: stop the daemon, remove the firewall, stop Tor
+  version   print version
+
+Safety:
+  `+"`on`"+` blocks traffic first, then starts Tor. If anything fails, it rolls back.
+  `+"`restore`"+` works without the daemon and is safe to run at any time.
+  If networking breaks: sudo torall restore
+
+`)
+}
+
+func cmdPlan(args []string) int {
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", config.DefaultPath, "path to config file")
+	outDir := fs.String("out", "", "write generated files to this directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "plan: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	if _, err := os.Stat(*configPath); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "note: %s not found; using safe defaults\n", *configPath)
+	}
+
+	uid, resolved := lookupTorUID(cfg.TorUser())
+
+	torrcBytes, err := torrc.Render(torrc.Options{
+		Instance:       cfg.Instance,
+		DataDir:        cfg.DataDir(),
+		CookiePath:     cfg.CookiePath(),
+		TransPort:      cfg.TransPort,
+		DNSPort:        cfg.DNSPort,
+		ControlPort:    cfg.ControlPort,
+		VirtualNetwork: cfg.VirtualNetwork,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+
+	rules, err := firewall.Render(firewall.Options{
+		TorUID:    uid,
+		TransPort: cfg.TransPort,
+		DNSPort:   cfg.DNSPort,
+		AllowLAN:  cfg.AllowLAN,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+
+	steps := stepsText(cfg)
+
+	fmt.Println("TorAll plan — nothing is applied")
+	fmt.Println()
+	fmt.Printf("  instance:     %s\n", cfg.Instance)
+	if resolved {
+		fmt.Printf("  tor user:     %s (uid %d)\n", cfg.TorUser(), uid)
+	} else {
+		fmt.Printf("  tor user:     %s (not found; preview uses uid %d)\n", cfg.TorUser(), uid)
+		fmt.Printf("  WARNING:      this ruleset is a preview only and must NOT be applied manually:\n")
+		fmt.Printf("                uid %d is a placeholder, not the Tor instance uid.\n", uid)
+	}
+	fmt.Printf("  trans port:   127.0.0.1:%d\n", cfg.TransPort)
+	fmt.Printf("  dns port:     127.0.0.1:%d\n", cfg.DNSPort)
+	fmt.Printf("  control port: 127.0.0.1:%d\n", cfg.ControlPort)
+	fmt.Printf("  allow LAN:    %t\n", cfg.AllowLAN)
+	fmt.Printf("  config:       %s\n\n", *configPath)
+
+	fmt.Printf("== %s ==\n%s\n", cfg.TorrcPath(), torrcBytes)
+	fmt.Printf("== nftables: table inet %s ==\n%s\n", firewall.Table, rules)
+	fmt.Printf("== what `torall on` will do ==\n%s\n", steps)
+	fmt.Println("Nothing was applied. Firewall, DNS and sysctl state are unchanged.")
+
+	if *outDir != "" {
+		if err := os.MkdirAll(*outDir, 0o700); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		files := map[string][]byte{
+			"torrc":      torrcBytes,
+			"torall.nft": rules,
+			"steps.txt":  []byte(steps),
+		}
+		for name, data := range files {
+			if err := os.WriteFile(filepath.Join(*outDir, name), data, 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				return 1
+			}
+		}
+		fmt.Printf("Wrote torrc, torall.nft and steps.txt to %s\n", *outDir)
+	}
+
+	return 0
+}
+
+func cmdDoctor(args []string) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", config.DefaultPath, "path to config file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+
+	report := doctor.Run(context.Background(), cfg)
+
+	fmt.Printf("TorAll doctor — %s\n\n", report.OS)
+	var fails, warns int
+	for _, c := range report.Checks {
+		fmt.Printf("[%s] %-16s %s\n", c.Level, c.Name, c.Detail)
+		switch c.Level {
+		case doctor.Fail:
+			fails++
+		case doctor.Warn:
+			warns++
+		}
+	}
+	fmt.Printf("\n%d failed, %d warnings\n", fails, warns)
+	if fails > 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdRestore(args []string) int {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", config.DefaultPath, "path to config file")
+	dryRun := fs.Bool("dry-run", false, "only print what would be done")
+	emergency := fs.Bool("emergency", false, "non-interactive mode for systemd OnFailure")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		// The emergency path must not depend on a valid config file.
+		fmt.Fprintf(os.Stderr, "warning: %v; using default instance %q\n", err, config.DefaultInstance)
+		cfg = config.Default()
+	}
+
+	commands := [][]string{
+		{"systemctl", "stop", cfg.DaemonUnit()},
+		{"nft", "delete", "table", "inet", firewall.Table},
+		{"systemctl", "stop", cfg.TorUnit()},
+	}
+	stateFiles := []string{
+		"/var/lib/torall/state.json",
+		"/var/lib/torall/prev.json",
+	}
+
+	if *dryRun {
+		for _, c := range commands {
+			fmt.Printf("$ %s\n", strings.Join(c, " "))
+		}
+		for _, f := range stateFiles {
+			fmt.Printf("$ rm -f %s\n", f)
+		}
+		fmt.Println("\nDry run: nothing was changed.")
+		return 0
+	}
+
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "torall restore needs root. Run:")
+		fmt.Fprintln(os.Stderr, "  sudo torall restore")
+		fmt.Fprintln(os.Stderr, "Or, without the binary:")
+		for _, c := range commands {
+			fmt.Fprintf(os.Stderr, "  sudo %s\n", strings.Join(c, " "))
+		}
+		return 1
+	}
+
+	for _, c := range commands {
+		fmt.Printf("$ %s\n", strings.Join(c, " "))
+		cmd := exec.Command(c[0], c[1:]...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			// Idempotent by design: nothing to remove is not a failure.
+			fmt.Printf("  skipped: %v\n", err)
+			if s := strings.TrimSpace(string(out)); s != "" {
+				fmt.Printf("  %s\n", s)
+			}
+			continue
+		}
+		if s := strings.TrimSpace(string(out)); s != "" {
+			fmt.Printf("  %s\n", s)
+		}
+	}
+	// If the daemon refused to stop, kill it so it cannot reapply the rules.
+	if exec.Command("systemctl", "is-active", "--quiet", cfg.DaemonUnit()).Run() == nil {
+		fmt.Println("daemon is still active; sending SIGKILL")
+		_ = exec.Command("systemctl", "kill", "--signal=KILL", cfg.DaemonUnit()).Run()
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	for _, f := range stateFiles {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Printf("  warning: remove %s: %v\n", f, err)
+		}
+	}
+
+	if !*emergency {
+		fmt.Println()
+		fmt.Println("Daemon stopped, firewall table removed, Tor instance stopped, state cleared.")
+		fmt.Println("This build never changes /etc/resolv.conf or IPv6 sysctls, so a reboot also restores networking.")
+		fmt.Println("Verify with: curl -sS https://ifconfig.me; echo")
+	}
+	return 0
+}
+
+func cmdOn(args []string) int {
+	fs := flag.NewFlagSet("on", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	allowRemote := fs.Bool("allow-remote", false, "allow enabling over SSH")
+	yes := fs.Bool("yes", false, "confirm immediately after the shield is applied")
+	timeout := fs.Duration("timeout", 180*time.Second, "how long to wait for bootstrap")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if !checkSocketAccess(*socket) {
+		return 1
+	}
+
+	remote := isRemoteSession()
+	if remote && !*allowRemote {
+		fmt.Fprintln(os.Stderr, "Refusing to enable over SSH: it can cut this session.")
+		fmt.Fprintln(os.Stderr, "If you really want this, re-run with --allow-remote and be ready to use a local TTY.")
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	resp, err := ipc.Call(ctx, *socket, ipc.Request{
+		Command:     "on",
+		Remote:      remote,
+		AllowRemote: *allowRemote,
+	})
+	if err != nil {
+		return reportCallError(*socket, err)
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+		return 1
+	}
+
+	fmt.Println("Arming: blocking traffic, starting Tor and waiting for bootstrap...")
+	st, err := waitForPhase(ctx, *socket, time.Second)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+
+	switch st.Phase {
+	case "on":
+		fmt.Println("Shield is ON.")
+		printStatus(st)
+		return 0
+	case "pending_confirm":
+		if *yes || !isTerminal() {
+			if *yes {
+				return doConfirm(ctx, *socket, st)
+			}
+			fmt.Println("Shield is applied and waiting for confirmation.")
+			fmt.Printf("Run `torall confirm` within %ds to keep it, or `torall off` to roll back.\n", st.ConfirmSecondsLeft)
+			printStatus(st)
+			return 0
+		}
+		fmt.Println("Shield is applied. Traffic is going through Tor.")
+		fmt.Printf("Keep it? [y/N] ")
+		var answer string
+		_, _ = fmt.Fscanln(os.Stdin, &answer)
+		answer = strings.ToLower(strings.TrimSpace(answer))
+		if answer == "y" || answer == "yes" || answer == "д" || answer == "да" {
+			return doConfirm(ctx, *socket, st)
+		}
+		return doOff(ctx, *socket)
+	default:
+		fmt.Fprintf(os.Stderr, "enable did not finish: phase=%s error=%s\n", st.Phase, st.LastError)
+		printStatus(st)
+		return 1
+	}
+}
+
+func cmdOff(args []string) int {
+	fs := flag.NewFlagSet("off", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if !checkSocketAccess(*socket) {
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return doOff(ctx, *socket)
+}
+
+func cmdStatus(args []string) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if !checkSocketAccess(*socket) {
+		return 1
+	}
+
+	st, err := getStatus(context.Background(), *socket)
+	if err != nil {
+		return reportCallError(*socket, err)
+	}
+
+	if *asJSON {
+		b, err := json.MarshalIndent(st, "", "  ")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		fmt.Println(string(b))
+		return 0
+	}
+	printStatus(st)
+	return 0
+}
+
+func cmdConfirm(args []string) int {
+	fs := flag.NewFlagSet("confirm", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if !checkSocketAccess(*socket) {
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := ipc.Call(ctx, *socket, ipc.Request{Command: "confirm"})
+	if err != nil {
+		return reportCallError(*socket, err)
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+		return 1
+	}
+	fmt.Println("Shield confirmed.")
+	if resp.Status != nil {
+		printStatus(*resp.Status)
+	}
+	return 0
+}
+
+func cmdNewNym(args []string) int {
+	fs := flag.NewFlagSet("newnym", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	socket := fs.String("socket", defaultSocket, "daemon control socket")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !checkSocketAccess(*socket) {
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	resp, err := ipc.Call(ctx, *socket, ipc.Request{Command: "newnym"})
+	if err != nil {
+		return reportCallError(*socket, err)
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+		return 1
+	}
+
+	fmt.Println("Requested new Tor circuits.")
+	fmt.Println("Existing tabs/connections keep their old circuits; reload the page or open a new tab.")
+	fmt.Println("The exit may stay the same; repeat after 10 seconds if you need a different one.")
+	if resp.Status != nil {
+		printStatus(*resp.Status)
+	}
+	return 0
+}
+
+func doConfirm(ctx context.Context, socket string, st engine.Status) int {
+	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "confirm"})
+	if err != nil {
+		return reportCallError(socket, err)
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+		return 1
+	}
+	fmt.Println("Shield is ON.")
+	if resp.Status != nil {
+		printStatus(*resp.Status)
+	} else {
+		printStatus(st)
+	}
+	return 0
+}
+
+func doOff(ctx context.Context, socket string) int {
+	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "off"})
+	if err != nil {
+		return reportCallError(socket, err)
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, "error:", resp.Error)
+		if resp.Status != nil {
+			printStatus(*resp.Status)
+		}
+		return 1
+	}
+	fmt.Println("Shield is OFF.")
+	if resp.Status != nil {
+		printStatus(*resp.Status)
+	}
+	return 0
+}
+
+func getStatus(ctx context.Context, socket string) (engine.Status, error) {
+	resp, err := ipc.Call(ctx, socket, ipc.Request{Command: "status"})
+	if err != nil {
+		return engine.Status{}, err
+	}
+	if !resp.OK {
+		return engine.Status{}, errors.New(resp.Error)
+	}
+	if resp.Status == nil {
+		return engine.Status{}, errors.New("daemon returned no status")
+	}
+	return *resp.Status, nil
+}
+
+// waitForPhase polls until the engine leaves ARMING.
+func waitForPhase(ctx context.Context, socket string, every time.Duration) (engine.Status, error) {
+	for {
+		st, err := getStatus(ctx, socket)
+		if err != nil {
+			return engine.Status{}, err
+		}
+		if st.Phase != "arming" {
+			return st, nil
+		}
+		select {
+		case <-ctx.Done():
+			return st, fmt.Errorf("timed out while arming: %w", ctx.Err())
+		case <-time.After(every):
+		}
+	}
+}
+
+func printStatus(st engine.Status) {
+	fmt.Printf("phase:            %s\n", st.Phase)
+	fmt.Printf("instance:         %s\n", st.Instance)
+	fmt.Printf("tor active:       %t\n", st.TorActive)
+	fmt.Printf("firewall present: %t\n", st.FirewallPresent)
+	fmt.Printf("protected:        %t\n", st.Protected)
+	if !st.Since.IsZero() {
+		fmt.Printf("since:            %s\n", st.Since.Format(time.RFC3339))
+	}
+	if st.Phase == "pending_confirm" {
+		fmt.Printf("confirm left:     %ds\n", st.ConfirmSecondsLeft)
+	}
+	if st.LastError != "" {
+		fmt.Printf("last error:       %s\n", st.LastError)
+	}
+}
+
+func reportCallError(socket string, err error) int {
+	fmt.Fprintf(os.Stderr, "cannot reach toralld at %s: %v\n", socket, err)
+	fmt.Fprintln(os.Stderr, "Is it running? Try: sudo systemctl start torall")
+	return 1
+}
+
+// checkSocketAccess stops a confusing "permission denied" when the root-only
+// socket is used without sudo. A custom --socket (for example a dry-run one)
+// is allowed for the current user.
+func checkSocketAccess(socket string) bool {
+	if os.Geteuid() == 0 || socket != defaultSocket {
+		return true
+	}
+	fmt.Fprintln(os.Stderr, "The control socket is root-only. Run this command with sudo:")
+	fmt.Fprintln(os.Stderr, "  sudo torall ...")
+	return false
+}
+
+func isRemoteSession() bool {
+	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != ""
+}
+
+func isTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+func lookupTorUID(name string) (uint32, bool) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return previewUID, false
+	}
+	n, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return previewUID, false
+	}
+	return uint32(n), true
+}
+
+func stepsText(cfg config.Config) string {
+	return fmt.Sprintf(`1. prepare %s and %s (owner debian-tor)
+2. render %s and run tor --verify-config as debian-tor
+3. render nftables with the real debian-tor uid, apply it (traffic now blocked)
+4. start %s and wait for a 100%% bootstrap
+5. verify exit IP, DNS and IPv6
+6. enter PENDING_CONFIRM; keep it only after an explicit confirmation
+`, cfg.TorrcDir(), cfg.DataDir(), cfg.TorrcPath(), cfg.TorUnit())
+}
