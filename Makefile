@@ -1,8 +1,12 @@
 GO ?= go
 BIN ?= bin
+DIST ?= dist
 CGO_ENABLED ?= 0
+NFPM ?= nfpm
+VERSION ?= 0.2.0~dev0-1
+ARCH ?= $(shell $(GO) env GOARCH)
 
-.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check clean
+.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check package package-check clean
 
 all: build
 
@@ -31,5 +35,21 @@ vet:
 
 check: fmt-check vet test
 
+package: build
+	@if [ "$(ARCH)" != "$$($(GO) env GOARCH)" ]; then \
+		echo "package: ARCH=$(ARCH) does not match host GOARCH=$$($(GO) env GOARCH)"; \
+		echo "arm64 packaging is not supported yet; build on an ARM host or add a cross-build target"; \
+		exit 1; \
+	fi
+	mkdir -p $(DIST)
+	VERSION=$(VERSION) ARCH=$(ARCH) $(NFPM) package \
+		--config packaging/nfpm.yaml \
+		--packager deb \
+		--target $(DIST)/torall_$(VERSION)_$(ARCH).deb
+
+package-check: package
+	dpkg-deb --info $(DIST)/torall_$(VERSION)_$(ARCH).deb
+	dpkg-deb --contents $(DIST)/torall_$(VERSION)_$(ARCH).deb
+
 clean:
-	rm -rf bin
+	rm -rf bin $(DIST)

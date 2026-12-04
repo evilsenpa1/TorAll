@@ -21,13 +21,16 @@ fi
 
 install -d -m 0755 /etc/torall /etc/tor/torall
 install -d -m 0700 -o debian-tor -g debian-tor /var/lib/tor/torall
-install -d -m 0755 /usr/share/doc/torall /usr/lib/torall
-install -d -m 0755 /etc/dbus-1/system.d /usr/share/polkit-1/actions
+install -d -m 0755 /usr/share/doc/torall /usr/lib/torall /usr/share/man/man1
+install -d -m 0755 /etc/dbus-1/system.d /usr/share/polkit-1/actions /etc/apparmor.d
 install -m 0755 "$src/packaging/on-failure.sh" /usr/lib/torall/on-failure.sh
 
 install -m 0755 "$src/bin/torall" /usr/bin/torall
 install -m 0755 "$src/bin/toralld" /usr/bin/toralld
 install -m 0644 "$src/README.md" /usr/share/doc/torall/README.md
+install -m 0644 "$src/LICENSE" /usr/share/doc/torall/LICENSE
+install -m 0644 "$src/packaging/copyright" /usr/share/doc/torall/copyright
+install -m 0644 "$src/packaging/man/torall.1" /usr/share/man/man1/torall.1
 
 if [ ! -e /etc/torall/config.json ]; then
     install -m 0644 "$src/packaging/config.json" /etc/torall/config.json
@@ -40,6 +43,12 @@ install -m 0755 "$src/scripts/emergency-restore.sh" /usr/share/doc/torall/emerge
 
 install -m 0644 "$src/packaging/dbus/org.torall.conf" /etc/dbus-1/system.d/org.torall.conf
 install -m 0644 "$src/packaging/polkit/org.torall.policy" /usr/share/polkit-1/actions/org.torall.policy
+install -m 0644 "$src/packaging/apparmor/usr.bin.toralld" /etc/apparmor.d/usr.bin.toralld
+
+if command -v apparmor_parser >/dev/null 2>&1; then
+    apparmor_parser -r /etc/apparmor.d/usr.bin.toralld || \
+        echo "warning: could not load the AppArmor profile" >&2
+fi
 
 systemctl daemon-reload
 if systemctl is-active --quiet dbus; then
@@ -62,6 +71,9 @@ Uninstall / rollback:
   sudo rm -f /usr/bin/torall /usr/bin/toralld
   sudo rm -f /etc/dbus-1/system.d/org.torall.conf
   sudo rm -f /usr/share/polkit-1/actions/org.torall.policy
+  sudo rm -f /usr/share/man/man1/torall.1
+  sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld 2>/dev/null || true
+  sudo rm -f /etc/apparmor.d/usr.bin.toralld
   sudo rm -rf /etc/torall /etc/tor/torall /var/lib/tor/torall /var/lib/torall /usr/lib/torall
   sudo systemctl daemon-reload
   sudo systemctl reload dbus 2>/dev/null || true

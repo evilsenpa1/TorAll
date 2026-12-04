@@ -1,0 +1,76 @@
+# vim:syntax=apparmor
+# AppArmor profile for the TorAll daemon.
+#
+# toralld is the only root process. It writes the generated torrc, applies the
+# nftables table through the nft binary, starts/stops the Tor unit through
+# systemctl, and talks to systemd and D-Bus. The helper binaries run
+# unconfined: they have their own jobs and a full profile for them would have
+# to describe all of systemd/nftables. toralld itself stays confined.
+#
+# This profile must be tested with a full `torall on/off` cycle in a VM before
+# a public release. If it breaks, unload it with:
+#   apparmor_parser -R /etc/apparmor.d/usr.bin.toralld
+
+#include <tunables/global>
+
+profile torall /usr/bin/toralld flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+  #include <abstractions/ssl_certs>
+
+  # Helpers. Tor is also covered by the distribution's system_tor profile
+  # when that profile is loaded by the system.
+  /usr/bin/systemctl Ux,
+  /bin/systemctl Ux,
+  /usr/sbin/nft Ux,
+  /sbin/nft Ux,
+  /usr/bin/setpriv Ux,
+  /usr/bin/tor Ux,
+  /usr/sbin/tor Ux,
+
+  # Generated instance config.
+  /etc/torall/config.json r,
+  /etc/tor/ rw,
+  /etc/tor/torall/ rw,
+  /etc/tor/torall/** rw,
+
+  # Tor data directory and persisted daemon state.
+  /var/lib/tor/ rw,
+  /var/lib/tor/torall/ rw,
+  /var/lib/tor/torall/** rwk,
+  /var/lib/torall/ rw,
+  /var/lib/torall/** rwk,
+
+  # Control socket and systemd notification.
+  /run/torall/ rw,
+  /run/torall/** rw,
+  /run/systemd/notify w,
+
+  # D-Bus.
+  /run/dbus/system_bus_socket rw,
+  /etc/machine-id r,
+  /var/lib/dbus/machine-id r,
+
+  # Temporary nftables ruleset written by firewall.Nft.
+  /tmp/ rw,
+  /tmp/** rw,
+
+  # Go runtime and the leak checks (DNS, HTTPS, IPv6).
+  /usr/bin/toralld mr,
+  /proc/ r,
+  /proc/** r,
+  /sys/ r,
+  /sys/** r,
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  network unix stream,
+
+  # Chown/chmod for the Tor data directory.
+  capability chown,
+  capability fowner,
+  capability fsetid,
+  capability dac_override,
+  capability dac_read_search,
+}

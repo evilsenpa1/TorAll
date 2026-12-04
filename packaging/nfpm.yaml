@@ -1,0 +1,117 @@
+# nfpm configuration for the TorAll .deb package.
+#
+# Build from the repository root:
+#   make package
+# or:
+#   VERSION=0.2.0~dev0-1 ARCH=amd64 nfpm package \
+#     --config packaging/nfpm.yaml --packager deb \
+#     --target dist/torall_${VERSION}_${ARCH}.deb
+#
+# The package intentionally does not enable or start any systemd unit.
+# Autostart is opt-in; see AGENTS.md D25.
+
+name: torall
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+
+section: net
+priority: optional
+maintainer: "evilsenpa1 <evilsenpa1@users.noreply.github.com>"
+vendor: "TorAll"
+homepage: "https://github.com/evilsenpa1/TorAll"
+license: "GPL-3.0-or-later"
+
+description: |
+  One-switch transparent Tor shield for Ubuntu and Kubuntu.
+  .
+  TorAll redirects TCP traffic to Tor, sends DNS queries to Tor's DNSPort,
+  drops direct UDP and IPv6, and keeps the firewall fail-closed if Tor dies.
+  The package ships the privileged daemon, the CLI, systemd units, the D-Bus
+  and polkit policy, a man page and an AppArmor profile for the daemon.
+  .
+  Autostart is not enabled by the package. The GUI is a separate package.
+
+depends:
+  - tor
+  - nftables
+  - polkitd
+  - dbus
+  - systemd
+  - ca-certificates
+  - apparmor
+
+contents:
+  - src: bin/torall
+    dst: /usr/bin/torall
+    file_info:
+      mode: 0755
+  - src: bin/toralld
+    dst: /usr/bin/toralld
+    file_info:
+      mode: 0755
+
+  - src: packaging/systemd/torall.service
+    dst: /usr/lib/systemd/system/torall.service
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/torall-tor.service
+    dst: /usr/lib/systemd/system/torall-tor.service
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/torall-restore.service
+    dst: /usr/lib/systemd/system/torall-restore.service
+    file_info:
+      mode: 0644
+
+  - src: packaging/config.json
+    dst: /etc/torall/config.json
+    type: config
+    file_info:
+      mode: 0644
+
+  - src: packaging/dbus/org.torall.conf
+    dst: /etc/dbus-1/system.d/org.torall.conf
+    file_info:
+      mode: 0644
+  - src: packaging/polkit/org.torall.policy
+    dst: /usr/share/polkit-1/actions/org.torall.policy
+    file_info:
+      mode: 0644
+
+  - src: packaging/on-failure.sh
+    dst: /usr/lib/torall/on-failure.sh
+    file_info:
+      mode: 0755
+  - src: packaging/apparmor/usr.bin.toralld
+    dst: /etc/apparmor.d/usr.bin.toralld
+    file_info:
+      mode: 0644
+
+  - src: packaging/man/torall.1
+    dst: /usr/share/man/man1/torall.1
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/torall/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/torall/LICENSE
+    file_info:
+      mode: 0644
+  - src: packaging/copyright
+    dst: /usr/share/doc/torall/copyright
+    file_info:
+      mode: 0644
+  - src: scripts/emergency-restore.sh
+    dst: /usr/share/doc/torall/emergency-restore.sh
+    file_info:
+      mode: 0755
+
+overrides:
+  deb:
+    scripts:
+      postinstall: packaging/scripts/postinstall.sh
+      preremove: packaging/scripts/preremove.sh
+      postremove: packaging/scripts/postremove.sh
