@@ -15,9 +15,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -45,9 +45,9 @@ jobs:
     needs: check
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -64,15 +64,22 @@ jobs:
       - name: Vet the GUI
         run: go vet -tags gui ./cmd/torall-gui
 
+      - name: Upload the GUI binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: torall-gui-bin
+          path: bin/torall-gui
+          retention-days: 7
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: check
+    needs: [check, gui]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -90,13 +97,23 @@ jobs:
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Build the .deb
-        run: make package
+      - name: Download the GUI binary
+        uses: actions/download-artifact@v8
+        with:
+          name: torall-gui-bin
+          path: bin
 
-      - name: Inspect the package
+      - name: Build the .debs
+        run: |
+          make package
+          make package-gui
+
+      - name: Inspect the packages
         run: |
           dpkg-deb --info dist/torall_*.deb
           dpkg-deb --contents dist/torall_*.deb
+          dpkg-deb --info dist/torall-gui_*.deb
+          dpkg-deb --contents dist/torall-gui_*.deb
           sha256sum dist/*.deb > dist/SHA256SUMS
 
       - name: Install and remove in a clean Ubuntu container
@@ -107,10 +124,14 @@ jobs:
             # The Docker image skips man pages and docs via dpkg path-exclude.
             rm -f /etc/dpkg/dpkg.cfg.d/excludes
             apt-get update -qq
-            apt-get install -y -qq /dist/torall_*.deb
+            apt-get install -y -qq /dist/torall_*.deb /dist/torall-gui_*.deb
             test -x /usr/bin/torall
             test -x /usr/bin/toralld
+            test -x /usr/bin/torall-gui
             test -f /usr/share/man/man1/torall.1
+            test -f /usr/share/man/man1/torall-gui.1
+            test -f /usr/share/applications/torall-gui.desktop
+            test -f /usr/share/icons/hicolor/scalable/apps/torall.svg
             test -f /etc/dbus-1/system.d/org.torall.conf
             test -f /usr/share/polkit-1/actions/org.torall.policy
             test -f /etc/apparmor.d/usr.bin.toralld
@@ -120,15 +141,18 @@ jobs:
             # job and by the systemd-container test. Keep this job focused on
             # package layout and lifecycle so it stays deterministic.
 
+            dpkg -r torall-gui
+            test ! -e /usr/bin/torall-gui
+            test -f /usr/share/applications/torall-gui.desktop
             dpkg -r torall
             test ! -e /usr/bin/torall
             test -f /etc/torall/config.json
-            dpkg -P torall
+            dpkg -P torall-gui torall
             test ! -e /etc/torall
           '
 
-      - name: Upload the .deb
-        uses: actions/upload-artifact@v4
+      - name: Upload the .debs
+        uses: actions/upload-artifact@v7
         with:
           name: torall-deb
           path: |
@@ -144,14 +168,14 @@ jobs:
       contents: write
 
     steps:
-      - name: Download the package
-        uses: actions/download-artifact@v4
+      - name: Download the packages
+        uses: actions/download-artifact@v8
         with:
           name: torall-deb
           path: dist
 
       - name: Publish the GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.deb
