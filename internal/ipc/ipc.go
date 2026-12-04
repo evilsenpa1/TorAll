@@ -1,7 +1,8 @@
-// Package ipc is the root-only Unix-socket control channel for M2.
+// Package ipc is the root-only Unix-socket control channel.
 //
-// D-Bus and polkit will replace it for unprivileged GUI clients in M3. Until
-// then the socket is 0600 and only uid 0 is accepted.
+// It is the fallback for root and for environments without a usable D-Bus.
+// The socket is 0600 and only uid 0 is accepted unless a test or dry-run
+// explicitly allows other users.
 package ipc
 
 import (
@@ -189,11 +190,15 @@ func Call(ctx context.Context, path string, req Request) (Response, error) {
 	}
 	_ = conn.SetDeadline(deadline)
 
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return Response{}, err
-	}
+	// The server may reject an unauthorized peer without reading the request.
+	// In that case writing can fail with EPIPE even though the rejection reply
+	// was already sent, so still try to read it and report the real error.
+	encErr := json.NewEncoder(conn).Encode(req)
 	var resp Response
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		if encErr != nil {
+			return Response{}, encErr
+		}
 		return Response{}, err
 	}
 	return resp, nil

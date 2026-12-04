@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,17 +78,22 @@ func TestServerRejectsOtherUID(t *testing.T) {
 	path, stop := startServer(t, handler, []uint32{0})
 	defer stop()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	resp, err := Call(ctx, path, Request{Command: "status"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.OK {
-		t.Fatal("server accepted a disallowed uid")
-	}
-	if resp.Error == "" {
-		t.Fatal("expected permission error")
+	// Repeat: the server may close the connection before the client finishes
+	// writing. That race used to surface as a broken pipe instead of the
+	// server's permission error.
+	for i := 0; i < 25; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		resp, err := Call(ctx, path, Request{Command: "status"})
+		cancel()
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if resp.OK {
+			t.Fatalf("call %d: server accepted a disallowed uid", i)
+		}
+		if !strings.Contains(resp.Error, "permission denied") {
+			t.Fatalf("call %d: error = %q, want permission denied", i, resp.Error)
+		}
 	}
 }
 
