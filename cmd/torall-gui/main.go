@@ -17,6 +17,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
@@ -37,7 +38,16 @@ const appVersion = "0.2.0-dev"
 // (main.GuiService.*).
 type GuiService struct {
 	*gui.Service
+	trayAvailable bool
 }
+
+// SetTrayAvailable is called once before the app starts.
+func (s *GuiService) SetTrayAvailable(ok bool) { s.trayAvailable = ok }
+
+// TrayAvailable tells the frontend whether closing the window can hide to a
+// tray icon. Without StatusNotifierItem, closing quits instead of leaving an
+// invisible process behind.
+func (s *GuiService) TrayAvailable(context.Context) bool { return s.trayAvailable }
 
 func (s *GuiService) Status(ctx context.Context) (engine.Status, error) {
 	return s.Service.Status(ctx)
@@ -88,6 +98,12 @@ func main() {
 	svc := &GuiService{Service: core}
 	defer core.Close()
 
+	trayOK := statusNotifierAvailable()
+	svc.SetTrayAvailable(trayOK)
+	if !trayOK {
+		log.Warn("no StatusNotifierItem host; window close will quit instead of hiding")
+	}
+
 	app := application.New(application.Options{
 		Name:        "TorAll",
 		Description: "One-switch transparent Tor shield",
@@ -113,33 +129,45 @@ func main() {
 		URL:              "/",
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		window.Hide()
-		e.Cancel()
-	})
-
-	tray := app.SystemTray.New()
-	tray.SetIcon(trayIcon())
-	tray.SetTooltip("TorAll")
-	tray.OnClick(func() { toggleWindow(window) })
-
-	menu := app.NewMenu()
-	statusItem := menu.Add("TorAll: запуск...").SetEnabled(false)
-	toggleItem := menu.Add("Включить")
-	toggleItem.OnClick(func(*application.Context) {
-		go runToggle(svc, log)
-	})
-	menu.Add("Открыть").OnClick(func(*application.Context) {
-		showWindow(window)
-	})
-	menu.Add("Проверить защиту").OnClick(func(*application.Context) {
-		showWindow(window)
-		app.Event.Emit("torall:check-requested")
-	})
-	menu.AddSeparator()
-	menu.Add("Выход").OnClick(func(*application.Context) {
+		if trayOK {
+			window.Hide()
+			e.Cancel()
+			return
+		}
+		// Without a tray, hiding would leave an invisible process. Quit.
 		app.Quit()
 	})
-	tray.SetMenu(menu)
+
+	var statusItem, toggleItem *application.MenuItem
+	var menu *application.Menu
+	if trayOK {
+		tray := app.SystemTray.New()
+		tray.SetIcon(trayIcon())
+		tray.SetTooltip("TorAll")
+		tray.OnClick(func() { toggleWindow(window) })
+
+		menu = app.NewMenu()
+		statusItem = menu.Add("TorAll: запуск...").SetEnabled(false)
+		toggleItem = menu.Add("Включить")
+		toggleItem.OnClick(func(*application.Context) {
+			// Never arm from a single tray click. Show the window and let the
+			// user confirm in the explicit modal.
+			showWindow(window)
+			app.Event.Emit("torall:request-toggle")
+		})
+		menu.Add("Открыть").OnClick(func(*application.Context) {
+			showWindow(window)
+		})
+		menu.Add("Проверить защиту").OnClick(func(*application.Context) {
+			showWindow(window)
+			app.Event.Emit("torall:check-requested")
+		})
+		menu.AddSeparator()
+		menu.Add("Выход").OnClick(func(*application.Context) {
+			app.Quit()
+		})
+		tray.SetMenu(menu)
+	}
 
 	window.Show()
 	go monitor(app, svc, statusItem, toggleItem, menu)
@@ -147,14 +175,6 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Error("gui exited", "err", err)
 		os.Exit(1)
-	}
-}
-
-func runToggle(svc *GuiService, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if _, err := svc.Toggle(ctx); err != nil {
-		log.Warn("tray toggle failed", "err", err)
 	}
 }
 
@@ -168,32 +188,50 @@ func monitor(app *application.App, svc *GuiService, statusItem, toggleItem *appl
 		st, err := svc.Status(ctx)
 		cancel()
 		if err != nil {
-			statusItem.SetLabel("TorAll: нет связи")
-			toggleItem.SetEnabled(false)
-			menu.Update()
+			if statusItem != nil {
+				statusItem.SetLabel("TorAll: нет связи")
+				toggleItem.SetEnabled(false)
+				menu.Update()
+			}
 			app.Event.Emit("torall:status-error", err.Error())
 			continue
 		}
 
-		statusItem.SetLabel("TorAll: " + phaseLabel(st.Phase))
-		toggleItem.SetEnabled(st.Phase != state.PhaseArming)
-		switch st.Phase {
-		case state.PhaseOn:
-			toggleItem.SetLabel("Выключить")
-		case state.PhasePending:
-			toggleItem.SetLabel("Подтвердить")
-		case state.PhaseArming:
-			toggleItem.SetLabel("Включение...")
-		default:
-			toggleItem.SetLabel("Включить")
+		if statusItem != nil {
+			statusItem.SetLabel("TorAll: " + phaseLabel(st.Phase))
+			toggleItem.SetEnabled(st.Phase != state.PhaseArming)
+			switch st.Phase {
+			case state.PhaseOn:
+				toggleItem.SetLabel("Выключить")
+			case state.PhasePending:
+				toggleItem.SetLabel("Подтвердить")
+			case state.PhaseArming:
+				toggleItem.SetLabel("Включение...")
+			default:
+				toggleItem.SetLabel("Включить")
+			}
+			menu.Update()
 		}
-		menu.Update()
 		app.Event.Emit("torall:status", st)
 		if last != "" && last != st.Phase {
 			app.Event.Emit("torall:phase", string(st.Phase))
 		}
 		last = st.Phase
 	}
+}
+
+func statusNotifierAvailable() bool {
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+
+	var has bool
+	err = conn.BusObject().
+		Call("org.freedesktop.DBus.NameHasOwner", 0, "org.kde.StatusNotifierWatcher").
+		Store(&has)
+	return err == nil && has
 }
 
 func phaseLabel(p state.Phase) string {

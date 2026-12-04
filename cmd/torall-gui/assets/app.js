@@ -36,6 +36,15 @@ const I18N = {
     confirmTitle: "Подтвердите защиту",
     confirmHint: "Если не подтвердить, щит выключится сам.",
     confirmButton: "Оставить",
+    armTitle: "Включить щит?",
+    armText: "Весь TCP-трафик пойдёт через Tor, DNS — через DNSPort, прямой UDP и IPv6 будут блокироваться.",
+    armWarning: "Не включайте по SSH или удалённо. Если не подтвердить защиту за 60 секунд, она откатится сама.",
+    armConfirm: "Включить",
+    cancel: "Отмена",
+    recoveryTitle: "Щит включается или ждёт подтверждения",
+    recoveryText: "Если это неожиданно — выключите его. Без подтверждения он откатится сам.",
+    recoveryOff: "Выключить сейчас",
+    trayUnavailable: "Трей недоступен. Закрытие окна завершит приложение.",
     check: "Проверить защиту",
     checking: "Проверяю...",
     nym: "Новые цепочки",
@@ -105,6 +114,15 @@ const I18N = {
     confirmTitle: "Confirm protection",
     confirmHint: "Without confirmation the shield turns itself off.",
     confirmButton: "Keep",
+    armTitle: "Turn on the shield?",
+    armText: "All TCP traffic will go through Tor, DNS through DNSPort, and direct UDP and IPv6 will be blocked.",
+    armWarning: "Do not enable over SSH or remotely. Without confirmation the shield rolls back after 60 seconds.",
+    armConfirm: "Turn on",
+    cancel: "Cancel",
+    recoveryTitle: "The shield is arming or waiting for confirmation",
+    recoveryText: "If this was unexpected, turn it off. Without confirmation it rolls back automatically.",
+    recoveryOff: "Turn off now",
+    trayUnavailable: "Tray is unavailable. Closing the window quits the app.",
     check: "Check protection",
     checking: "Checking...",
     nym: "New circuits",
@@ -148,6 +166,7 @@ const state = {
   config: null,
   busy: false,
   checking: false,
+  trayAvailable: true,
 };
 
 function t(key, vars = {}) {
@@ -256,6 +275,15 @@ function render(st) {
     hide("confirmBox");
   }
 
+  if (phase === "arming" || phase === "pending_confirm") {
+    show("recovery");
+    setText("recoveryTitle", t("recoveryTitle"));
+    setText("recoveryText", t("recoveryText"));
+    setText("recoveryOff", t("recoveryOff"));
+  } else {
+    hide("recovery");
+  }
+
   const err = st?.last_error || "";
   if (err) setError(err);
   else if (state.status) setError("");
@@ -320,7 +348,44 @@ async function refreshConfig() {
   }
 }
 
+function openArmModal() {
+  setText("armTitle", t("armTitle"));
+  setText("armText", t("armText"));
+  setText("armWarning", t("armWarning"));
+  setText("armConfirm", t("armConfirm"));
+  setText("armCancel", t("cancel"));
+  show("armModal");
+}
+
+function closeArmModal() {
+  hide("armModal");
+}
+
+async function armShield() {
+  closeArmModal();
+  if (state.busy) return;
+  state.busy = true;
+  setText("toggleText", t("busy"));
+  $("toggle").disabled = true;
+  try {
+    const st = await call("TurnOn");
+    render(st);
+    await refreshStatus();
+  } catch (err) {
+    setError(String(err));
+  } finally {
+    state.busy = false;
+    render(state.status);
+  }
+}
+
 async function toggleShield() {
+  const phase = state.status?.phase;
+  if (phase === "arming") return;
+  if (phase === "off" || phase === "error" || phase === "degraded" || !phase) {
+    openArmModal();
+    return;
+  }
   if (state.busy) return;
   state.busy = true;
   setText("toggleText", t("busy"));
@@ -331,6 +396,20 @@ async function toggleShield() {
     await refreshStatus();
   } catch (err) {
     setError(String(err));
+  } finally {
+    state.busy = false;
+    render(state.status);
+  }
+}
+
+async function turnOffNow() {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    const st = await call("TurnOff");
+    render(st);
+  } catch (err) {
+    setError(`${String(err)}. Если GUI не отвечает: sudo torall restore`);
   } finally {
     state.busy = false;
     render(state.status);
@@ -421,6 +500,13 @@ function applyStatic() {
   setText("lblHTTP", t("https"));
   setText("aboutText", t("aboutText"));
   setText("confirmBtn", t("confirmButton"));
+  setText("armTitle", t("armTitle"));
+  setText("armText", t("armText"));
+  setText("armWarning", t("armWarning"));
+  setText("armConfirm", t("armConfirm"));
+  setText("armCancel", t("cancel"));
+  setText("recoveryOff", t("recoveryOff"));
+  if (!state.trayAvailable) $("hide").title = t("trayUnavailable");
   if (state.config) {
     $("allowLan").textContent = state.config.allow_lan ? t("allowLanOn") : t("allowLanOff");
   }
@@ -441,11 +527,20 @@ function init() {
 
   $("toggle").addEventListener("click", toggleShield);
   $("confirmBtn").addEventListener("click", confirmShield);
+  $("recoveryOff").addEventListener("click", turnOffNow);
   $("checkBtn").addEventListener("click", runCheck);
   $("nymBtn").addEventListener("click", newCircuits);
   $("lang").addEventListener("click", () => setLang(state.lang === "ru" ? "en" : "ru"));
+  $("armConfirm").addEventListener("click", armShield);
+  $("armCancel").addEventListener("click", closeArmModal);
+  $("armModal").addEventListener("click", (event) => {
+    if (event.target === $("armModal")) closeArmModal();
+  });
   $("hide").addEventListener("click", () => {
-    try { window.wails?.Window?.Hide?.(); } catch (_) {}
+    try {
+      if (state.trayAvailable) window.wails?.Window?.Hide?.();
+      else window.wails?.Window?.Close?.();
+    } catch (_) {}
   });
   $("notifications").addEventListener("change", async (event) => {
     try {
@@ -473,9 +568,19 @@ function init() {
       show("report");
       runCheck();
     });
+    window.wails.Events.On("torall:request-toggle", () => {
+      toggleShield();
+    });
   }
 
   call("Version").then((v) => setText("version", v)).catch(() => {});
+  call("TrayAvailable")
+    .then((ok) => {
+      state.trayAvailable = !!ok;
+      applyStatic();
+      if (!ok) toast(t("trayUnavailable"));
+    })
+    .catch(() => {});
   refreshStatus();
   refreshSettings();
   refreshConfig();

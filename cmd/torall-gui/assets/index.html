@@ -37,6 +37,14 @@
     <small id="toggleSub">весь трафик через Tor</small>
   </button>
 
+  <div id="recovery" class="recovery hidden">
+    <div>
+      <strong id="recoveryTitle">Щит уже включается</strong>
+      <div id="recoveryText" class="muted"></div>
+    </div>
+    <button id="recoveryOff" class="secondary" type="button">Выключить</button>
+  </div>
+
   <div id="confirmBox" class="confirm hidden">
     <div>
       <strong id="confirmTitle">Подтвердите защиту</strong>
@@ -91,6 +99,18 @@
     <h2 id="aboutTitle">О защите</h2>
     <p id="aboutText"></p>
   </section>
+
+  <div id="armModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="armTitle">
+    <div class="modal-card">
+      <h2 id="armTitle">Включить щит?</h2>
+      <p id="armText"></p>
+      <p id="armWarning" class="hint"></p>
+      <div class="modal-actions">
+        <button id="armCancel" class="secondary" type="button">Отмена</button>
+        <button id="armConfirm" class="primary" type="button">Включить</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
 

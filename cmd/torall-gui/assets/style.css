@@ -209,6 +209,52 @@ p { margin: 0; }
   gap: 10px;
 }
 
+.recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.08);
+}
+.recovery .muted { font-size: 12px; margin-top: 2px; }
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(5, 8, 12, 0.72);
+  backdrop-filter: blur(4px);
+}
+.modal-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 18px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.modal-card h2 {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: 18px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.modal-card p { color: var(--muted); font-size: 13px; }
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
 .error {
   padding: 11px 13px;
   border-radius: 12px;
