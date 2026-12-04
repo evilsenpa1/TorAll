@@ -46,10 +46,13 @@ profile torall /usr/bin/toralld flags=(attach_disconnected,mediate_deleted) {
   /run/torall/** rw,
   /run/systemd/notify w,
 
-  # D-Bus.
+  # D-Bus: connect, own org.torall.Control1 and exchange messages.
   /run/dbus/system_bus_socket rw,
   /etc/machine-id r,
   /var/lib/dbus/machine-id r,
+  dbus bind bus=system,
+  dbus send bus=system,
+  dbus receive bus=system,
 
   # Temporary nftables ruleset written by firewall.Nft.
   /tmp/ rw,
