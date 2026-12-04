@@ -10,8 +10,9 @@ system D-Bus + polkit без sudo; root-сокет остаётся fallback. `.
 amd64) проверен в systemd-контейнере Ubuntu 26.04. GUI на Wails v3 собирается
 в отдельный `.deb`: трей, окно, проверка, настройки и защита от случайного
 включения. GUI и трей проверены на рабочем KDE (Ubuntu 26.04 +
-kubuntu-desktop, Plasma 6.6.7, X11). Осталось: stock Kubuntu/Plasma Wayland и
-HiDPI, системные уведомления, режим Tor Browser и arm64.
+kubuntu-desktop, Plasma 6.6.7, X11); opt-in автозапуск проверен в
+systemd-контейнере. Осталось: stock Kubuntu/Plasma Wayland и HiDPI,
+системные уведомления, режим Tor Browser и arm64.
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
 раздел «Откат».
@@ -60,12 +61,18 @@ sudo /usr/share/doc/torall/emergency-restore.sh
 sudo reboot
 ```
 
-Правила nftables живут только в ядре и не переживают ребут. `torall-tor` и
-`torall` не включены в автозапуск. `/etc/resolv.conf` и sysctl приложение не
-меняет.
+Правила nftables живут только в ядре и не переживают ребут. По умолчанию
+`torall-tor` и `torall` не включены в автозапуск. `/etc/resolv.conf` и sysctl
+приложение не меняет.
 
 После ребута сеть прямая. Если вручную запустить демон, он увидит новый
 `boot_id`, сбросит старое состояние в `off` и **не** заблокирует сеть.
+
+Если пользователь включил отдельный переключатель «Автозапуск при загрузке»,
+система стартует иначе: `torall.service` запускается до
+`network-online.target`, применяет firewall, поднимает Tor, делает проверки и
+только после этого переходит в `ON`. Остальные приложения в это время уже
+блокированы. При ошибке Tor/проверок щит откатывается и сеть открывается.
 
 ### 6. Полное удаление dev-установки
 
@@ -95,7 +102,9 @@ sudo systemctl reload dbus 2>/dev/null || true
 | `/etc/torall/config.json` | настройки | нет |
 | `/var/lib/torall/state.json`, `prev.json` | состояние демона | нет |
 | `torall-tor.service` | unit Tor | запускается только демоном |
-| `torall.service` | unit демона | не включён в автозапуск |
+| `torall.service` | unit демона | не включён по умолчанию; opt-in автозапуск |
+| `/var/lib/torall/autostart` | marker opt-in автозапуска | нет |
+| `/etc/systemd/system/multi-user.target.wants/torall.service` | enable-ссылка, только если включён автозапуск | нет |
 | `/usr/lib/torall/on-failure.sh` | OnFailure guard | нет |
 | `/etc/dbus-1/system.d/org.torall.conf` | D-Bus policy | нет |
 | `/usr/share/dbus-1/system-services/org.torall.Control1.service` | запуск демона по запросу | нет |
@@ -104,7 +113,8 @@ sudo systemctl reload dbus 2>/dev/null || true
 | таблица `inet torall` | правила nftables в ядре | да, удаляется одной командой |
 
 В v1 **не трогаются**: `/etc/tor/torrc`, `/etc/resolv.conf`,
-`/etc/systemd/resolved.conf`, `/etc/sysctl.d/*`, автозапуск systemd.
+`/etc/systemd/resolved.conf`, `/etc/sysctl.d/*`. Автозапуск systemd
+по умолчанию не меняется; только явный opt-in переключатель в GUI.
 
 ---
 
@@ -310,8 +320,9 @@ torall on
 sudo systemctl start torall
 ```
 
-Автозапуска при boot по-прежнему нет: после перезагрузки демон не работает,
-пока его не попросит GUI/CLI.
+По умолчанию автозапуска при boot нет: после перезагрузки демон не работает,
+пока его не попросит GUI/CLI. Его можно включить отдельным переключателем
+«Автозапуск при загрузке»; он выключен по умолчанию.
 
 Удаление:
 
@@ -404,6 +415,7 @@ make package-all
 - RU/EN, тёмная тема, детект `degraded`;
 - `allow_lan` показан read-only: менять `/etc/torall/config.json` может только
   root;
+- отдельный переключатель «Автозапуск при загрузке», по умолчанию выключен;
 - уведомления пока in-app toast, системные — позже.
 
 ### Защита от случайного включения
@@ -421,6 +433,25 @@ make package-all
   закрытие окна завершает приложение, а не оставляет невидимый процесс.
 - GUI не меняет KDE/Plasma-конфиги, nftables, DNS и sysctl.
 - Аварийный путь остаётся консольным: `sudo torall restore`.
+
+### Автозапуск при загрузке
+
+Отдельный переключатель в настройках GUI. По умолчанию **выключен**.
+
+Когда включён:
+
+- `torall.service` включается в systemd;
+- пишется marker `/var/lib/torall/autostart`;
+- при следующей загрузке демон стартует до `network-online.target`;
+- сначала применяется fail-closed firewall, затем запускается Tor;
+- после bootstrap и проверок щит сам переходит в `ON` без человека;
+- если Tor или проверки падают — откат и сеть открывается.
+
+Предупреждение: не включайте это на удалённой машине, к которой ходите по SSH.
+При сбое Tor SSH может отвалиться до автоматического отката.
+
+Выключение переключателя не меняет текущее состояние щита — только следующий
+boot.
 
 ## Tor Browser
 
@@ -455,6 +486,17 @@ Kubuntu Plasma Wayland/X11 и HiDPI.
 
 Это не stock Kubuntu ISO и не Wayland-сессия: их стоит проверить отдельно, но
 для M5 KDE-специфика уже покрыта.
+
+### Проверено: автозапуск при загрузке
+
+2026-12-04, systemd-контейнер Ubuntu 26.04:
+
+- `SetAutostart(true)` через D-Bus включает `torall.service` и пишет
+  `/var/lib/torall/autostart`;
+- после restart контейнера демон стартует сам, применяет firewall, поднимает
+  Tor, автоматически подтверждает `pending_confirm`;
+- итог: `phase: on`, `protected: true`, `torall check` → `IsTor: true`;
+- `SetAutostart(false)` выключает unit и удаляет marker.
 
 ### Ручной чек-лист (в VM)
 
@@ -602,9 +644,9 @@ make dbus-smoke
   режим, см. раздел «Tor Browser».
 - **Root-malware, ядро, DMA** — вне области. TorAll не заменяет Whonix/Qubes.
 - **Captive portal, VPN, Docker/libvirt** могут требовать исключений.
-- **Автозапуск** в v1 не включён. Если появится позже — только opt-in и по
-  умолчанию off; `.deb` юниты не включает. Причина: fail-closed и captive
-  portal делают auto-on по умолчанию опасным.
+- **Автозапуск** — только opt-in через отдельный переключатель, по умолчанию
+  off; `.deb` юниты не включает. Причина: fail-closed и captive portal делают
+  auto-on по умолчанию опасным.
 
 ---
 
@@ -640,6 +682,8 @@ systemd-контейнер. Release создаётся только по тег�
   включая тесты на фейковом IPC-демоне.
 - `internal/gui` — headless-логика GUI: D-Bus-клиент, настройки, проверки,
   маппинг статусов; тесты без GTK.
+- `internal/boot` — opt-in автозапуск: marker, `systemctl enable/disable`,
+  проверка эффективного состояния.
 - `cmd/torall-gui` — Wails v3, трей и окно; собирается `make gui-build`,
   обычный `go build ./...` использует stub.
 
@@ -663,6 +707,7 @@ internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run
 internal/gui/        headless-логика GUI (без Wails/GTK)
+internal/boot/       opt-in автозапуск: marker + systemctl enable
 packaging/           nfpm, systemd, config, D-Bus/polkit, AppArmor, GUI, icons, man
 scripts/             socket/D-Bus smoke, emergency restore
 .github/workflows/   CI

@@ -65,7 +65,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D14 | Никакой телеметрии | зафиксировано |
 | D15 | Никакого shell-интерполяции пользовательских строк | зафиксировано |
 | D16 | v1 не делает постоянных изменений сети: reboot = полный откат | зафиксировано |
-| D17 | Нет автозапуска и персистентных правил; таблица nftables живёт только в ядре | зафиксировано |
+| D17 | Автозапуска нет по умолчанию; таблица nftables живёт только в ядре | скорректировано |
 | D18 | Аварийный откат — `torall restore` и `scripts/emergency-restore.sh`, без демона | зафиксировано |
 | D19 | `on` включается только после ручного теста в VM; на рабочей машине применяет пользователь | зафиксировано |
 | D20 | Tor слушает ControlPort `127.0.0.1:9051` с cookie auth; SocksPort выключен | зафиксировано |
@@ -73,14 +73,15 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D22 | `OnFailure=` guard ждёт 30–35 с; защита снимается только если демон не поднялся | зафиксировано |
 | D23 | В v1 допускается только `instance: "torall"`; unit и пути фиксированы | зафиксировано |
 | D24 | Смена цепочки — только вручную (`newnym`), cooldown 10 с; авто-ротации нет | зафиксировано |
-| D25 | Автозапуск — только opt-in, по умолчанию off; `.deb` не включает юниты | зафиксировано |
+| D25 | Автозапуск — только opt-in, по умолчанию off; `.deb` не включает юниты | выполнено в M5 |
 | D26 | Пакет `.deb` собирается через nfpm; сначала amd64, arm64 — после теста на ARM | зафиксировано |
 | D27 | AppArmor для `toralld` — отдельный enforce-профиль; `nft`/`systemctl`/`tor` запускаются через `Ux` | зафиксировано |
 | D28 | M4 без apt-репозитория: `.deb` как CI artifact, GitHub Release только по тегу `v*` | зафиксировано |
 | D29 | `apt remove` чистит state и снимает правила; `apt purge` удаляет конфиг и Tor-данные | зафиксировано |
 | D30 | `torall.service` без `NoNewPrivileges`; AppArmor `Ux` для helper-утилит требует этого | зафиксировано |
-| D31 | `toralld` стартует по D-Bus activation при первом GUI/CLI-запросе; автозапуска при boot нет | зафиксировано |
+| D31 | `toralld` стартует по D-Bus activation при первом GUI/CLI-запросе; по умолчанию автозапуска при boot нет | зафиксировано |
 | D32 | Закрытие GUI не меняет состояние щита; `ON` остаётся `ON` | зафиксировано |
+| D33 | Boot autostart: opt-in unit + marker; firewall до `network-online`, auto-confirm после проверок, при ошибке откат | выполнено в M5 |
 
 Если агент хочет изменить любой пункт — сначала обновляет таблицу и журнал
 решений, потом код.
@@ -91,7 +92,8 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 сети. Поэтому v1 сознательно «тупой» в хорошем смысле:
 
 - не пишет `/etc/resolv.conf`, `/etc/systemd/resolved.conf`, `/etc/sysctl.d/*`;
-- не включает `torall` и `torall-tor` в автозапуск;
+- по умолчанию не включает `torall` и `torall-tor` в автозапуск (только
+  явный opt-in через GUI);
 - не добавляет правила в чужие nft-таблицы;
 - после перезагрузки всё возвращается само.
 
@@ -217,6 +219,7 @@ TorAll/
     checks/            # проверки утечек
     state/             # персистентное состояние и prev-state
     gui/               # headless-логика GUI (без Wails/GTK)
+    boot/              # opt-in автозапуск: marker + systemctl enable
   packaging/
     nfpm.yaml          # .deb
     scripts/           # postinst/prerm/postrm
@@ -527,6 +530,10 @@ DEGRADED ──TurnOff──> OFF
   - GUI не трогает KDE/Plasma-конфиги, nftables, DNS и sysctl.
 - Пакет `torall-gui` собирается через nfpm, зависит от `torall`,
   `libgtk-4-1`, `libwebkitgtk-6.0-4`; ставит `.desktop` и иконку.
+- Автозапуск при загрузке — отдельный переключатель, по умолчанию off.
+  Включает `torall.service` и marker `/var/lib/torall/autostart`;
+  `torall.service` стартует до `network-online.target`, применяет firewall,
+  после проверок auto-confirm, при ошибке откат. Это не включается пакетом.
 - Сборка: `make gui-build` (CGO, GTK4/WebKitGTK 6.0 dev), пакет —
   `make package-gui` или `make package-all`. Обычный `go build ./...`
   собирает stub без GTK.
@@ -649,7 +656,8 @@ TransPort — получится Tor over Tor или поломка. Прост�
 - [x] локализация RU/EN, базовая тема и иконка трея
 - [x] защита от случайного включения: модальное подтверждение, трей не включает напрямую, recovery-баннер, «Выключить сейчас»
 - [x] пакет `torall-gui` в .deb
-- [ ] автозапуск (только opt-in, default off) и отдельный режим IPv6 — после v1, с бэкапом и откатом
+- [x] автозапуск: отдельный opt-in переключатель, default off; firewall до `network-online`, auto-confirm после проверок, проверено в systemd-контейнере
+- [ ] отдельный режим IPv6 — после v1, с бэкапом и откатом
 - [x] тест GUI/трея на рабочем KDE: Ubuntu 26.04 + kubuntu-desktop, Plasma 6.6.7, X11
 - [ ] stock Kubuntu ISO и Plasma Wayland: трей, HiDPI, шрифты
 
@@ -859,6 +867,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | GUI/трей проверены на рабочем KDE | Ubuntu 26.04 + kubuntu-desktop, Plasma 6.6.7, X11; stock Kubuntu/Wayland — отдельно |
 | 2026-12-04 | Закрытие GUI не меняет щит | защита от случайного слёта с Tor; OFF только явной командой |
 | 2026-12-04 | Q5: Tor Browser — отдельный режим | свой Tor у Tor Browser конфликтует с прозрачным; вариант cgroup/SocksPort/off решается в M6 |
+| 2026-12-04 | Автозапуск щита при boot | opt-in переключатель; unit до network-online, auto-confirm; проверено в systemd-контейнере: после restart on, IsTor true |
 
 ---
 
