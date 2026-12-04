@@ -91,52 +91,9 @@ jobs:
             test -f /etc/apparmor.d/usr.bin.toralld
             torall --version
             torall plan --out /tmp/torall-plan >/dev/null
-
-            toralld --dry-run --dbus=none \
-              --socket /run/torall-test.sock \
-              --state-dir /run/torall-test-state \
-              --log-level debug > /tmp/toralld.log 2>&1 &
-            pid=$!
-            ready=0
-            i=0
-            while [ "$i" -lt 300 ]; do
-              i=$((i + 1))
-              if torall status --socket /run/torall-test.sock --dbus=none >/dev/null 2>&1; then
-                ready=1
-                break
-              fi
-              sleep 0.1
-            done
-            if [ "$ready" -ne 1 ]; then
-              echo "toralld did not become ready"
-              cat /tmp/toralld.log
-              ps -ef | grep '[t]oralld' || true
-              exit 1
-            fi
-            if ! torall on --socket /run/torall-test.sock --dbus=none --yes > /tmp/on.out 2> /tmp/on.err; then
-              echo "torall on failed"
-              cat /tmp/on.out /tmp/on.err || true
-              exit 1
-            fi
-            cat /tmp/on.out
-            torall status --socket /run/torall-test.sock --dbus=none --json > /tmp/status.json
-            cat /tmp/status.json
-            if ! grep -q '"phase": "on"' /tmp/status.json; then
-              echo "unexpected status after on"
-              exit 1
-            fi
-            if ! grep -q '"protected": true' /tmp/status.json; then
-              echo "shield is not protected after on"
-              exit 1
-            fi
-            torall off --socket /run/torall-test.sock --dbus=none --json > /tmp/off.json
-            cat /tmp/off.json
-            if ! grep -q '"phase": "off"' /tmp/off.json; then
-              echo "unexpected status after off"
-              exit 1
-            fi
-            kill "$pid"
-            wait "$pid" 2>/dev/null || true
+            # The daemon on/off path is covered by `make smoke` in the check
+            # job and by the systemd-container test. Keep this job focused on
+            # package layout and lifecycle so it stays deterministic.
 
             dpkg -r torall
             test ! -e /usr/bin/torall

@@ -458,8 +458,9 @@ DEGRADED ──TurnOff──> OFF
   `/var/lib/tor/torall`; `/etc/resolv.conf` и sysctl не трогаются.
 - AppArmor: enforce-профиль `usr.bin.toralld`; `nft`, `systemctl`, `setpriv`
   и `tor` запускаются через `Ux`.
-- CI собирает `.deb` в artifact на каждый push; GitHub Release — только по
-  тегу `v*`.
+- CI собирает `.deb` в artifact на каждый push и проверяет layout +
+  install/remove/purge; `on/off` покрывают `make smoke` и systemd-контейнер.
+  GitHub Release — только по тегу `v*`.
 - Проверено 2026-12-04 в systemd-контейнере Ubuntu 26.04: install, `torall on`,
   `apt remove` при включённом щите, `apt purge`; AppArmor enforce — без
   denials.

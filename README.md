@@ -500,8 +500,9 @@ make package-check # dpkg-deb --info/--contents
 ```
 
 GitHub Actions на каждый push собирает `.deb` и проверяет install/remove в
-чистом `ubuntu:26.04` контейнере (без `torall on`). Полный `on/off` — только
-в VM. Release создаётся только по тегу `v*`.
+чистом `ubuntu:26.04` контейнере (без `torall on`, чтобы тест оставался
+детерминированным). Полный `on/off` покрывают `make smoke` и отдельный
+systemd-контейнер. Release создаётся только по тегу `v*`.
 
 - `internal/engine` — переходы состояний, откат, confirm-timeout,
   reconcile, recovery после падения.
