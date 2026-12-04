@@ -39,6 +39,31 @@ jobs:
       - name: Dry-run over D-Bus
         run: make dbus-smoke
 
+  gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install GTK4 and WebKitGTK 6.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+
+      - name: Build the GUI
+        run: make gui-build
+
+      - name: Vet the GUI
+        run: go vet -tags gui ./cmd/torall-gui
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
