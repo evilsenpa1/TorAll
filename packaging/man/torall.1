@@ -1,0 +1,261 @@
+.TH TORALL 1 "2026-12-04" "TorAll 0.2.0-dev" "User Commands"
+.SH NAME
+torall \- one-switch transparent Tor shield for Ubuntu and Kubuntu
+.SH SYNOPSIS
+.B torall
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B torall
+turns transparent Tor on or off for the whole system. When the shield is on,
+the privileged daemon
+.B toralld
+loads the nftables table
+.B "inet torall"
+and runs a dedicated Tor instance. TCP traffic is redirected to Tor, DNS
+queries are redirected to Tor's DNSPort, direct UDP and IPv6 are dropped.
+.PP
+Traffic is blocked before Tor starts, so a failed bootstrap cannot leak.
+If Tor dies after the shield is on, the firewall stays in place and the
+state becomes
+.BR degraded .
+The command itself never edits
+.IR /etc/resolv.conf ,
+systemd-resolved settings or sysctl values.
+.PP
+Unprivileged users control the daemon over the system D-Bus with polkit
+authorization. Root may use the root-only Unix socket as a fallback.
+.SH COMMANDS
+.TP
+.B on
+Enable the shield. The daemon applies the firewall, starts Tor, waits for a
+100% bootstrap, runs leak checks and enters
+.B pending_confirm
+for 60 seconds. Confirm with
+.B confirm
+or pass
+.BR \-\-yes .
+On a terminal the command asks
+.IR "Keep it? [y/N]" .
+.TP
+.B off
+Stop Tor and remove the firewall. Works in any state, including
+.BR degraded .
+.TP
+.B status
+Show phase, Tor and firewall facts, and the confirmation countdown.
+.TP
+.B confirm
+Keep the shield after a successful
+.B on
+operation.
+.TP
+.B newnym
+Ask Tor to build new circuits for new connections (SIGNAL NEWNYM).
+Existing connections keep their old circuits. The daemon enforces a
+10-second cooldown.
+.TP
+.B check
+Run client-side diagnostics: exit IP, whether the exit is Tor, DNS, IPv6 and
+HTTP timings. Read-only.
+.TP
+.B logs
+Show recent journal lines for
+.B torall
+and
+.BR torall-tor .
+.TP
+.B plan
+Render the torrc and nftables ruleset that
+.B on
+would use. Nothing is applied.
+.TP
+.B doctor
+Check the environment (tor, nft, systemd, the Tor user, ports, units) and
+explain what is missing. Read-only.
+.TP
+.B restore
+Emergency path. Stop
+.BR torall ,
+delete
+.B "table inet torall" ,
+stop
+.BR torall-tor ,
+and clear
+.IR /var/lib/torall .
+It does not need the daemon or a valid configuration and is safe to run at
+any time.
+.TP
+.B version
+Print the version.
+.SH OPTIONS
+Options are command-specific; every command accepts
+.BR \-h .
+.TP
+.B \-\-json
+Print one JSON document on stdout and suppress human progress text.
+Supported by
+.BR on ,
+.BR off ,
+.BR status ,
+.BR confirm ,
+.BR newnym ,
+.BR check ,
+.BR logs ,
+.BR plan ,
+.BR doctor
+and
+.BR restore .
+.TP
+.BI \-\-socket " path"
+Daemon control socket. Default:
+.IR /run/torall/control.sock .
+.TP
+.BI \-\-dbus " mode"
+Transport: 
+.BR auto ,
+.BR system ,
+.BR session
+or
+.BR none .
+Default:
+.BR auto .
+.TP
+.B \-\-yes
+Confirm immediately after a successful
+.BR on .
+.TP
+.B \-\-allow-remote
+Allow enabling over SSH. Without it the CLI refuses when
+.B SSH_CONNECTION
+or
+.B SSH_TTY
+is set.
+.TP
+.BI \-\-timeout " duration"
+How long
+.B on
+waits for the daemon to leave the arming phase. Default: 180s.
+.TP
+.BI \-\-config " path"
+Configuration file. Default:
+.IR /etc/torall/config.json .
+.TP
+.BI \-\-out " dir"
+With
+.BR plan ,
+write
+.IR torrc ,
+.I torall.nft
+and
+.I steps.txt
+to this directory instead of only printing them.
+.TP
+.BR \-\-dry\-run
+With
+.BR restore ,
+print the commands without executing them.
+.TP
+.B \-\-emergency
+With
+.BR restore ,
+suppress the final human summary. Used by the systemd failure guard.
+.TP
+.BI \-n ", " \-\-lines " count"
+With
+.BR logs ,
+number of journal lines. Default: 50.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Operation failed, or a diagnostic found a problem.
+.TP
+.B 2
+Usage error.
+.SH FILES
+.TP
+.I /etc/torall/config.json
+Daemon and CLI configuration.
+.TP
+.I /etc/tor/torall/torrc
+Generated Tor configuration. Do not edit; it is overwritten.
+.TP
+.I /var/lib/tor/torall/
+Tor data directory, owned by
+.BR debian-tor .
+.TP
+.I /var/lib/torall/state.json
+Persisted daemon state.
+.TP
+.I /run/torall/control.sock
+Root-only control socket.
+.SH SAFETY
+Run
+.B on
+only after testing in a virtual machine or with a known rollback path.
+If networking breaks:
+.PP
+.RS
+sudo torall restore
+.RE
+.PP
+If the binary is missing or broken:
+.PP
+.RS
+sudo systemctl stop torall
+.br
+sudo nft delete table inet torall
+.br
+sudo systemctl stop torall-tor
+.RE
+.PP
+The nftables table lives only in the kernel and does not survive a reboot.
+TorAll does not enable its units at boot.
+.SH LIMITATIONS
+Transparent Tor does not make a regular browser anonymous: cookies, browser
+fingerprints and WebRTC remain. UDP does not go through Tor, so QUIC/HTTP3,
+WireGuard, games, VoIP and NTP are blocked. IPv6 is dropped except loopback.
+Tor's DNSPort handles only UDP and only A, AAAA and PTR queries. TorAll is not
+a replacement for Whonix or Qubes.
+.SH EXAMPLES
+Turn the shield on and confirm it:
+.PP
+.RS
+torall on
+.br
+torall status
+.RE
+.PP
+Machine-readable status and check:
+.PP
+.RS
+torall status --json
+.br
+torall check --json
+.RE
+.PP
+Render the plan without applying it:
+.PP
+.RS
+torall plan --out /tmp/torall-plan
+.br
+unshare \-rn nft \-c \-f \- < /tmp/torall-plan/torall.nft
+.RE
+.PP
+Emergency rollback:
+.PP
+.RS
+sudo torall restore
+.RE
+.SH SEE ALSO
+.BR tor (1),
+.BR nft (8),
+.BR systemctl (1),
+.BR polkit (8)
+.PP
+The README installed at
+.I /usr/share/doc/torall/README.md
+contains the full rollback procedure and the current limitations.
