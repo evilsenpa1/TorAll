@@ -6,13 +6,21 @@ NFPM ?= nfpm
 VERSION ?= 0.2.0~dev0-1
 ARCH ?= $(shell $(GO) env GOARCH)
 
-.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check package package-check clean
+.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check package package-check gui-build gui-run clean
 
 all: build
 
 build:
 	CGO_ENABLED=$(CGO_ENABLED) $(GO) build -trimpath -o $(BIN)/torall ./cmd/torall
 	CGO_ENABLED=$(CGO_ENABLED) $(GO) build -trimpath -o $(BIN)/toralld ./cmd/toralld
+
+# The GUI needs CGO and GTK4/WebKitGTK 6.0 development packages:
+#   sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev build-essential pkg-config
+gui-build:
+	CGO_ENABLED=1 $(GO) build -tags gui -trimpath -o $(BIN)/torall-gui ./cmd/torall-gui
+
+gui-run: gui-build
+	./$(BIN)/torall-gui
 
 test:
 	$(GO) test ./...
