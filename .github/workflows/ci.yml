@@ -143,7 +143,8 @@ jobs:
 
             dpkg -r torall-gui
             test ! -e /usr/bin/torall-gui
-            test -f /usr/share/applications/torall-gui.desktop
+            test ! -e /usr/share/applications/torall-gui.desktop
+            test ! -e /usr/share/icons/hicolor/scalable/apps/torall.svg
             dpkg -r torall
             test ! -e /usr/bin/torall
             test -f /etc/torall/config.json
