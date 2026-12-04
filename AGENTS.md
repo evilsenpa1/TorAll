@@ -8,7 +8,7 @@
 Любой агент/разработчик перед изменениями читает его целиком и обновляет при
 смене решений (раздел «Журнал решений»).
 
-Дата фиксации: 2026-12-03.
+Дата фиксации: 2026-12-04.
 
 ---
 
@@ -51,7 +51,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 |---|---------|--------|
 | D1 | v1 = только режим «весь трафик», один инстанс Tor | зафиксировано |
 | D2 | Ядро и CLI — Go | зафиксировано |
-| D3 | GUI — отдельный непривилегированный процесс на Go; стартуем с Fyne, Wails — запасной вариант | зафиксировано |
+| D3 | GUI — отдельный непривилегированный процесс на Go; Wails v3, Fyne — запасной вариант | зафиксировано |
 | D4 | Никакого setuid. root только у `toralld` под systemd | зафиксировано |
 | D5 | IPC: system D-Bus + polkit для активного пользователя; root-сокет как fallback | выполнено в M3 |
 | D6 | Firewall — только nftables, одна таблица `inet torall` | зафиксировано |
@@ -73,6 +73,11 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D22 | `OnFailure=` guard ждёт 30–35 с; защита снимается только если демон не поднялся | зафиксировано |
 | D23 | В v1 допускается только `instance: "torall"`; unit и пути фиксированы | зафиксировано |
 | D24 | Смена цепочки — только вручную (`newnym`), cooldown 10 с; авто-ротации нет | зафиксировано |
+| D25 | Автозапуск — только opt-in, по умолчанию off; `.deb` не включает юниты | зафиксировано |
+| D26 | Пакет `.deb` собирается через nfpm; сначала amd64, arm64 — после теста на ARM | зафиксировано |
+| D27 | AppArmor для `toralld` — отдельный enforce-профиль; `nft`/`systemctl`/`tor` запускаются через `Ux` | зафиксировано |
+| D28 | M4 без apt-репозитория: `.deb` как CI artifact, GitHub Release только по тегу `v*` | зафиксировано |
+| D29 | `apt remove` чистит state и снимает правила; `apt purge` удаляет конфиг и Tor-данные | зафиксировано |
 
 Если агент хочет изменить любой пункт — сначала обновляет таблицу и журнал
 решений, потом код.
@@ -143,7 +148,7 @@ sudo apt remove torall
 
 ```
 ┌──────────────────────────────┐
-│ torall-gui (Fyne, без root)  │──┐
+│ torall-gui (Wails v3)        │──┐
 ├──────────────────────────────┤  │   D-Bus system bus
 │ torall (CLI, без root)       │──┼──────────────┐
 └──────────────────────────────┘  │              │
@@ -209,11 +214,13 @@ TorAll/
     checks/            # проверки утечек
     state/             # персистентное состояние и prev-state
   packaging/
-    debian/            # или nfpm
+    nfpm.yaml          # .deb
+    scripts/           # postinst/prerm/postrm
     systemd/
     dbus/
     polkit/
     apparmor/
+    man/
   test/
     netns/             # интеграционные сценарии
     qemu/              # матрица VM
@@ -411,10 +418,16 @@ DEGRADED ──TurnOff──> OFF
 - D-Bus-сервис и клиент проверены на session bus (`make dbus-smoke`) и на
   system bus хоста: `torall status`, `newnym`, `check`, `logs` без sudo;
   polkit-обвязка (`pkcheck`) покрыта тестами;
-- проверено: `make check`, `make smoke`, `go test -race ./...`.
+- `--json` для всех команд управления и диагностики; stdout в этом режиме
+  содержит только JSON;
+- man-страница `packaging/man/torall.1` устанавливается через `install-dev.sh`;
+- GitHub Actions: формат, vet, тесты, race detector, socket- и D-Bus-smoke;
+- проверено: `make check`, `make smoke`, `make dbus-smoke`,
+  `go test -race ./...`.
 
-Не сделано: GUI, `.deb`, man-страница, `--json` для всех команд, мосты,
-профили. M3 установлен и проверен на хосте пользователя 2026-12-03;
+Не сделано: GUI, arm64-пакет, полный VM-тест `.deb` с AppArmor, мосты,
+профили. M3 установлен и проверен на хосте пользователя 2026-12-03; `.deb`
+собран и проверен на install/remove в контейнере Ubuntu 26.04 2026-12-04;
 на рабочей машине автором изменения не применялись.
 
 #### Проверено в KVM VM (Ubuntu 26.04.1, 2026-12-03)
@@ -433,6 +446,23 @@ DEGRADED ──TurnOff──> OFF
 - запуск демона после reboot → boot-id обнаружил новый boot, состояние
   сброшено в `off`, сеть осталась прямой;
 - `torall restore` → чистое состояние.
+
+### 5.6.2 Пакет `.deb` (M4)
+
+- Сборка — nfpm, `make package`; сейчас только `amd64`.
+- `postinst` создаёт каталоги, делает `daemon-reload`, reload D-Bus и
+  загружает AppArmor-профиль; **не** включает и не запускает юниты.
+- `prerm` на remove/purge останавливает `torall` и `torall-tor`, удаляет
+  только таблицу `inet torall`, чистит state и снимает AppArmor-профиль.
+- `postrm purge` удаляет `/etc/torall`, `/etc/tor/torall`, `/var/lib/torall`,
+  `/var/lib/tor/torall`; `/etc/resolv.conf` и sysctl не трогаются.
+- AppArmor: enforce-профиль `usr.bin.toralld`; `nft`, `systemctl`, `setpriv`
+  и `tor` запускаются через `Ux`.
+- CI собирает `.deb` в artifact на каждый push; GitHub Release — только по
+  тегу `v*`.
+- Проверено 2026-12-04 в systemd-контейнере Ubuntu 26.04: install, `torall on`,
+  `apt remove` при включённом щите, `apt purge`; AppArmor enforce — без
+  denials.
 
 ### 5.7 Защита от самоблокировки
 
@@ -475,7 +505,7 @@ DEGRADED ──TurnOff──> OFF
 - [x] README.md с разделом «Откат» в начале
 - [x] `go.mod` (модуль `torall`), `.gitignore`, `Makefile`
 - [x] `make check`: `gofmt`, `go vet`, `go test ./...`
-- [ ] CI-workflow после появления remote (GitHub Actions)
+- [x] CI-workflow после появления remote (GitHub Actions)
 
 **Готово, когда:** `go build ./...` и `go test ./...` проходят на чистой машине.
 
@@ -519,28 +549,39 @@ DEGRADED ──TurnOff──> OFF
 - [x] D-Bus + polkit для непривилегированного GUI и CLI
 - [x] команды `check` и `logs`
 - [x] `--json` для `status` и `check`
-- [ ] `--json` для остальных команд
-- [ ] man-страница (сейчас есть `--help`)
+- [x] `--json` для остальных команд
+- [x] man-страница (`packaging/man/torall.1`)
 
 **Готово, когда:** полный цикл управляется только CLI, без GUI.
 
 ### M4. Пакетирование (3–5 дней)
 
-- [ ] `.deb` (nfpm или debian/), зависимости: tor, nftables
-- [ ] упаковать polkit/D-Bus policy в .deb (файлы уже в packaging/, install-dev их ставит)
-- [ ] AppArmor для `toralld` и проверка `system_tor` на пути инстанса
-- [ ] корректный `postrm`: остановить unit, снять правила; DNS не трогали
-- [ ] тест установки/удаления на чистых Ubuntu и Kubuntu
+- [x] `.deb` через nfpm, зависимости: tor, nftables, polkitd, dbus, systemd, ca-certificates, apparmor
+- [x] упаковать polkit/D-Bus policy в .deb
+- [x] AppArmor-профиль для `toralld` (enforce); on/off проверен в systemd-контейнере, denials нет
+- [x] корректный `postrm`: остановить unit, снять правила; DNS не трогали
+- [x] `apt remove` очищает state, `apt purge` удаляет конфиг и Tor-данные
+- [x] тест установки/удаления на Ubuntu 26.04 (systemd-контейнер): install, on, remove while on, purge
+- [ ] Kubuntu/VM-тест
+- [ ] arm64: пакет не собран и не протестирован; нужен ARM-тестер
 
 **Готово, когда:** `apt install ./torall.deb`, `torall on`, `apt remove torall`
 не оставляют мусора и не ломают сеть.
+
+Проверено 2026-12-04 в systemd-контейнере Ubuntu 26.04 (privileged,
+отдельный netns, не рабочая машина): `.deb` ставится через apt; `torall on`
+работает (HTTP 200 через Tor, `IsTor: true`, IPv6 blocked); `apt remove` при
+включённом щите снимает таблицу, останавливает юниты и возвращает прямой
+сеть; `apt purge` удаляет конфиг и Tor-данные. AppArmor enforce-профиль
+загружен в AppArmor-namespace: `on/off` без denials. Осталось: Kubuntu/VM и
+arm64.
 
 ### M5. GUI (1–2 недели)
 
 - [ ] трей (StatusNotifierItem) и меню: вкл/выкл, статус, открыть, выйти
 - [ ] окно: большой тумблер, статус, «Проверить защиту», настройки
 - [ ] настройки v1: AllowLAN, уведомления, «О защите»
-- [ ] автозапуск и отдельный режим IPv6 — после v1, с бэкапом и откатом
+- [ ] автозапуск (только opt-in, default off) и отдельный режим IPv6 — после v1, с бэкапом и откатом
 - [ ] обработка ошибок и DEGRADED без паники
 - [ ] иконки/тема, локализация RU/EN
 
@@ -648,11 +689,25 @@ export PATH=/tmp/opencode/go-toolchain/go/bin:$PATH
 CI.)
 
 ```bash
-make check      # gofmt + vet + test
-make build      # bin/torall, bin/toralld
-make smoke      # end-to-end dry-run через Unix-сокет
-make dbus-smoke # end-to-end dry-run через session D-Bus
+make check         # gofmt + vet + test
+go test -race ./...
+make build         # bin/torall, bin/toralld
+make smoke         # end-to-end dry-run через Unix-сокет
+make dbus-smoke    # end-to-end dry-run через session D-Bus
+make package       # dist/torall_<version>_<arch>.deb
+make package-check # dpkg-deb --info/--contents
 ```
+
+Для `.deb` нужен nfpm:
+
+```bash
+go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+export PATH="$(go env GOPATH)/bin:$PATH"
+```
+
+Эти же проверки выполняет GitHub Actions (`.github/workflows/ci.yml`) на
+каждый push в `main` и на pull request; `.deb` уходит в artifact, Release —
+только по тегу `v*`.
 
 Установка dev-сборки (VM; на рабочей машине — осознанно, с готовым откатом):
 
@@ -662,6 +717,7 @@ sudo systemctl start torall
 torall doctor
 torall status   # system D-Bus + polkit, без sudo
 torall check
+man torall
 ```
 
 Проверка сгенерированного nft-файла (без применения):
@@ -677,9 +733,9 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 
 | # | Вопрос | Когда решить |
 |---|--------|--------------|
-| Q1 | Fyne или Wails окончательно | до M5 |
-| Q2 | Лицензия: GPL-3.0 или MIT | до первого публичного релиза |
-| Q3 | Автовключение при загрузке: по умолчанию off или on | до M4 |
+| Q1 | Fyne или Wails окончательно | решено: Wails v3 (Fyne — запасной вариант) |
+| Q2 | Лицензия: GPL-3.0 или MIT | решено: GPL-3.0-or-later |
+| Q3 | Автовключение при загрузке: по умолчанию off или on | решено: opt-in, по умолчанию off (D25) |
 | Q4 | AllowLAN по умолчанию | решено: false (безопаснее) |
 | Q5 | Нужен ли режим «Tor Browser» отдельно от щита | после M5 |
 | Q6 | Стратегия DNS v2: локальный резолвер или DoH | после M4 |
@@ -715,6 +771,16 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-03 | AllowLAN=false зафиксирован | Q4 закрыт: безопаснее по умолчанию |
 | 2026-12-03 | `torall check` — клиентская диагностика | проверяет реальный путь пользователя и работает без root |
 | 2026-12-03 | приняты Angular/Conventional Commits | единый читаемый формат истории и ревью |
+| 2026-12-04 | `--json`: stdout только JSON | пригодно для скриптов и GUI; человеческий текст не смешивается с данными |
+| 2026-12-04 | CI на GitHub Actions | remote появился; формат, vet, тесты, race, smoke проверяются автоматически |
+| 2026-12-04 | IPC-клиент читает ответ при ошибке записи | сервер вправе отказать до чтения запроса; клиент должен показать причину, а не `broken pipe` |
+| 2026-12-04 | Q3 закрыт: автозапуск opt-in, default off | captive portal и fail-closed делают auto-on по умолчанию опасным; `.deb` не включает юниты |
+| 2026-12-04 | Q1 закрыт: GUI на Wails v3 | гибкий UI и нативный трей с v3.0; Fyne — fallback, если спайк выявит проблемы с Wayland или зависимостями |
+| 2026-12-04 | Q2 закрыт: GPL-3.0-or-later | копилефт держит производные аудируемыми; текущие зависимости совместимы |
+| 2026-12-04 | M4: nfpm, amd64-first | меньше boilerplate, чем debian/; arm64 без тестера не выпускаем |
+| 2026-12-04 | M4: AppArmor-профиль для toralld | helpers через Ux; toralld остаётся в клетке, полный тест в VM |
+| 2026-12-04 | M4: без apt-репозитория | `.deb` как artifact; Release только по тегу, без спама на каждый push |
+| 2026-12-04 | apt remove чистит state | иначе reinstall может восстановить старое «on» и неожиданно включить firewall |
 
 ---
 
@@ -727,7 +793,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 - [x] DNS, IPv6, UDP закрыты и проверены;
 - [x] выключение полностью восстанавливает систему;
 - [x] после reboot — предсказуемое состояние;
-- [ ] `.deb` ставится/удаляется чисто на Ubuntu и Kubuntu;
+- [ ] `.deb` ставится/удаляется чисто на Ubuntu (26.04 systemd-контейнер — да, on/off/remove/purge) и Kubuntu (TODO);
 - [ ] документация с ограничениями доступна из UI;
 - [x] интеграционные тесты зелёные в VM.
 

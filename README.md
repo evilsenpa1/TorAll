@@ -3,10 +3,13 @@
 Один переключатель: включить или выключить прозрачный Tor для всего трафика
 Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечного пользователя.
 
-**Текущий статус: M3.** Прозрачный Tor, CLI и привилегированный демон:
+**Текущий статус: M3 закрыт.** Прозрачный Tor, CLI и привилегированный демон:
 `on`, `off`, `status`, `confirm`, `newnym`, `check`, `logs`, аварийный
-`restore`. Управление — через system D-Bus + polkit без sudo; root-сокет
-остаётся fallback. Осталось: GUI (M5) и `.deb` (M4).
+`restore`; `--json` для всех команд, man-страница и CI. Управление — через
+system D-Bus + polkit без sudo; root-сокет остаётся fallback. `.deb` (M4,
+amd64) проверен в systemd-контейнере Ubuntu 26.04: install, `torall on`,
+remove при включённом щите, purge и AppArmor enforce. Осталось: Kubuntu,
+arm64 и GUI (M5, Wails v3).
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
 раздел «Откат».
@@ -71,6 +74,9 @@ sudo rm -f /etc/systemd/system/torall*.service
 sudo rm -f /usr/bin/torall /usr/bin/toralld
 sudo rm -f /etc/dbus-1/system.d/org.torall.conf
 sudo rm -f /usr/share/polkit-1/actions/org.torall.policy
+sudo rm -f /usr/share/man/man1/torall.1
+sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld 2>/dev/null || true
+sudo rm -f /etc/apparmor.d/usr.bin.toralld
 sudo rm -rf /etc/torall /etc/tor/torall /var/lib/tor/torall /var/lib/torall
 sudo rm -rf /usr/lib/torall /usr/share/doc/torall
 sudo systemctl daemon-reload
@@ -90,6 +96,7 @@ sudo systemctl reload dbus 2>/dev/null || true
 | `/usr/lib/torall/on-failure.sh` | OnFailure guard | нет |
 | `/etc/dbus-1/system.d/org.torall.conf` | D-Bus policy | нет |
 | `/usr/share/polkit-1/actions/org.torall.policy` | polkit-действие | нет |
+| `/etc/apparmor.d/usr.bin.toralld` | AppArmor-профиль демона | нет |
 | таблица `inet torall` | правила nftables в ядре | да, удаляется одной командой |
 
 В v1 **не трогаются**: `/etc/tor/torrc`, `/etc/resolv.conf`,
@@ -158,13 +165,16 @@ torall (CLI) ── D-Bus + polkit (обычный пользователь) ─
 # Показать, что будет сделано. Ничего не применяет.
 torall plan
 torall plan --out /tmp/torall-plan
+torall plan --json
 
 # Проверить окружение (можно без root)
 torall doctor
+torall doctor --json
 
 # Включить. На активном десктопе — без sudo, через D-Bus/polkit.
 torall on
 torall on --yes          # без интерактивного подтверждения
+torall on --json --yes   # машинный вывод, без вопросов
 torall on --allow-remote # осознанно, по SSH (обычно нужен sudo)
 
 # Статус
@@ -173,24 +183,36 @@ torall status --json
 
 # Подтвердить, что оставляем включённым
 torall confirm
+torall confirm --json
 
 # Попросить Tor построить новые цепочки для новых соединений
 torall newnym
+torall newnym --json
 
 # Диагностика: exit IP, DNS, IPv6, HTTP-задержки
 torall check
 torall check --json
 torall logs -n 50
+torall logs --json
 
 # Выключить
 torall off
+torall off --json
 
 # Аварийно снять всё (нужен root)
 sudo torall restore
+sudo torall restore --dry-run --json
 ```
 
 `on` возвращается сразу после старта операции и печатает финальный статус.
-В интерактивном терминале он спросит `Keep it? [y/N]`.
+В интерактивном терминале он спросит `Keep it? [y/N]`. С `--json` вопрос не
+задаётся: без `--yes` команда вернёт статус `pending_confirm`, и решение
+принимается отдельным `torall confirm`.
+
+В режиме `--json` в stdout попадает только один JSON-документ; служебные
+сообщения и ошибки идут в stderr. Это удобно для скриптов и будущего GUI.
+
+Установленная man-страница: `man torall`.
 
 На активном локальном десктопе polkit разрешает управление без пароля
 (`allow_active=yes`). По SSH сессия неактивна, поэтому D-Bus-вызов будет
@@ -222,7 +244,77 @@ torall status --socket /tmp/torall.sock --dbus=none  # dry-run
 
 ---
 
-## Установка (M3)
+## Установка из .deb (M4)
+
+Пакет собирается через nfpm. Сейчас поддерживается только `amd64`:
+
+```bash
+# один раз: сам nfpm
+go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+export PATH="$(go env GOPATH)/bin:$PATH"
+
+make package
+ls dist/torall_*.deb
+sudo apt install ./dist/torall_0.2.0~dev0-1_amd64.deb
+```
+
+Версия по умолчанию — `0.2.0~dev0-1`. Для релизной сборки:
+`make package VERSION=0.2.0-1`.
+
+`apt install` сам подтянет зависимости: `tor`, `nftables`, `polkitd`, `dbus`,
+`systemd`, `ca-certificates`, `apparmor`.
+
+Пакет кладёт:
+
+- `/usr/bin/torall`, `/usr/bin/toralld`
+- `/usr/lib/systemd/system/torall*.service`
+- `/etc/torall/config.json` (conffile)
+- `/etc/dbus-1/system.d/org.torall.conf`
+- `/usr/share/polkit-1/actions/org.torall.policy`
+- `/usr/lib/torall/on-failure.sh`
+- `/etc/apparmor.d/usr.bin.toralld`
+- `/usr/share/man/man1/torall.1`
+- `/usr/share/doc/torall/README.md`, `LICENSE`, `copyright`,
+  `emergency-restore.sh`
+
+Пакет **не** включает и **не** запускает сервисы. После установки:
+
+```bash
+sudo systemctl start torall
+torall doctor
+torall status        # без sudo для активного пользователя
+torall on
+```
+
+Удаление:
+
+- `sudo apt remove torall` — останавливает юниты, снимает таблицу `inet torall`,
+  очищает state; conffile и Tor-данные остаются.
+- `sudo apt purge torall` — дополнительно удаляет `/etc/torall`,
+  `/etc/tor/torall`, `/var/lib/torall`, `/var/lib/tor/torall`.
+
+Если после установки `torall on` падает из-за AppArmor, временно отключите
+профиль и сообщите об ошибке:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld
+```
+
+### arm64
+
+Пакет сейчас собирается только для `amd64`. `arm64` не собран и не
+протестирован: нужен человек с ARM-машиной или ARM-VM. `make package
+ARCH=arm64` на amd64-хосте намеренно отказывается собирать, чтобы не упаковать
+чужие бинарники. После проверки на ARM добавим полноценную поддержку и
+прогоним тот же чек-лист.
+
+### GitHub Releases и CI
+
+CI на каждый push собирает `.deb` и кладёт его в artifact (не в Releases)
+вместе с `SHA256SUMS`. GitHub Release создаётся только по тегу `v*`, например
+`v0.2.0-1`. Так `git push` в `main` не спамит релизами.
+
+## Установка из исходников (dev)
 
 ```bash
 make build
@@ -237,16 +329,17 @@ torall on
 `install-dev.sh` кладёт:
 
 - `/usr/bin/torall`, `/usr/bin/toralld`
-- `/etc/systemd/system/torall.service`, `torall-tor.service`,
-  `torall-restore.service`
+- `/etc/systemd/system/torall*.service`
 - `/etc/torall/config.json` (если файла ещё нет)
 - `/etc/tor/torall/`
 - `/etc/dbus-1/system.d/org.torall.conf`
 - `/usr/share/polkit-1/actions/org.torall.policy`
 - `/usr/lib/torall/on-failure.sh`
+- `/etc/apparmor.d/usr.bin.toralld`
+- `/usr/share/man/man1/torall.1`
 
 Он **не** запускает и **не** включает сервисы. Это делаете вы. Скрипт
-перезагружает D-Bus-политику, если `dbus` активен.
+перезагружает D-Bus-политику, если `dbus` активен, и загружает AppArmor-профиль.
 
 ### Ручной чек-лист (в VM)
 
@@ -280,6 +373,20 @@ torall on
 - запуск демона после reboot → `off` (boot-id), сеть осталась прямой;
 - `restore` → чисто.
 
+### Проверено в systemd-контейнере (M4)
+
+2026-12-04, Ubuntu 26.04, privileged systemd-контейнер с отдельным netns
+(не рабочая машина):
+
+- `apt install ./torall_0.2.0~dev0-1_amd64.deb` — зависимости подтянулись;
+- `torall on` → `on`, `protected: true`, HTTP 200 через Tor, `IsTor: true`,
+  IPv6 blocked;
+- `apt remove` при включённом щите → таблица `inet torall` удалена, юниты
+  остановлены, прямой HTTP 200, conffile остался;
+- `apt purge` → конфиг и Tor-данные удалены;
+- AppArmor enforce-профиль загружен в AppArmor-namespace: `on/off` прошли без
+  denials.
+
 ### Проверено на хосте (M3)
 
 2026-12-03, Ubuntu 26.04:
@@ -296,6 +403,9 @@ torall on
 ## Безопасность
 
 - root только у `toralld`; setuid-бинарников нет.
+- `toralld` ограничен AppArmor-профилем; `nft`, `systemctl` и `tor` запускаются
+  как отдельные утилиты. Если профиль мешает, его можно временно снять:
+  `sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld`.
 - Только своя таблица `inet torall`; глобальный `flush ruleset` запрещён.
 - Управление: polkit `org.torall.control` (`allow_active=yes`) и root-сокет
   0600 как fallback.
@@ -372,27 +482,40 @@ make dbus-smoke
   со своим Tor — это отдельный режим.
 - **Root-malware, ядро, DMA** — вне области. TorAll не заменяет Whonix/Qubes.
 - **Captive portal, VPN, Docker/libvirt** могут требовать исключений.
+- **Автозапуск** в v1 не включён. Если появится позже — только opt-in и по
+  умолчанию off; `.deb` юниты не включает. Причина: fail-closed и captive
+  portal делают auto-on по умолчанию опасным.
 
 ---
 
 ## Тесты
 
 ```bash
-make check      # gofmt + vet + go test
-make smoke      # end-to-end dry-run через Unix-сокет
-make dbus-smoke # end-to-end dry-run через session D-Bus
+make check         # gofmt + vet + go test
+go test -race ./...
+make smoke         # end-to-end dry-run через Unix-сокет
+make dbus-smoke    # end-to-end dry-run через session D-Bus
+make package       # .deb через nfpm
+make package-check # dpkg-deb --info/--contents
 ```
+
+GitHub Actions на каждый push собирает `.deb` и проверяет install/remove в
+чистом `ubuntu:26.04` контейнере (без `torall on`). Полный `on/off` — только
+в VM. Release создаётся только по тегу `v*`.
 
 - `internal/engine` — переходы состояний, откат, confirm-timeout,
   reconcile, recovery после падения.
 - `internal/torctl` — протокол ControlPort (AUTHENTICATE/GETINFO).
-- `internal/ipc` — Unix-сокет, SO_PEERCRED, отказ чужому UID.
+- `internal/ipc` — Unix-сокет, SO_PEERCRED, отказ чужому UID и разбор
+  гонки «ответ пришёл раньше, чем клиент дописал запрос».
 - `internal/dbusapi` — system/session D-Bus, polkit через `pkcheck`,
   отказ при неавторизованном вызове.
 - `internal/torrc` — реальный `tor --verify-config`.
 - `internal/firewall` — парсинг `nft` в приватном netns (`unshare -rn`).
 - `internal/state` — атомарная запись и fallback на `prev.json`.
 - `internal/checks` — `torall check`: exit IP, DNS, IPv6, HTTP timings.
+- `cmd/torall` — `--json` для plan/doctor/logs и команд управления,
+  включая тесты на фейковом IPC-демоне.
 
 ---
 
@@ -401,6 +524,7 @@ make dbus-smoke # end-to-end dry-run через session D-Bus
 ```
 cmd/torall/          CLI
 cmd/toralld/         демон
+cmd/torall-gui/      GUI (Wails v3, M5)
 internal/config/     конфиг и валидация
 internal/torrc/      генерация torrc + verify
 internal/firewall/   генерация и применение nftables
@@ -412,8 +536,9 @@ internal/checks/     exit IP, DNS, IPv6, HTTP timings
 internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run
-packaging/           systemd units, config, D-Bus/polkit policy, installer
+packaging/           nfpm, systemd units, config, D-Bus/polkit, AppArmor, man, installer
 scripts/             socket/D-Bus smoke, emergency restore
+.github/workflows/   CI
 ```
 
 План и решения — в `AGENTS.md` в корне workspace. В репозитории лежит
@@ -423,4 +548,6 @@ scripts/             socket/D-Bus smoke, emergency restore
 
 ## Лицензия
 
-Пока не выбрана. См. вопрос Q2 в `AGENTS.md`.
+GPL-3.0-or-later. Полный текст — в `LICENSE`. Это значит, что использовать,
+изменять и распространять TorAll можно свободно; распространение изменённых
+версий требует предоставить их исходники под той же лицензией.
