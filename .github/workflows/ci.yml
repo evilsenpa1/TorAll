@@ -113,9 +113,28 @@ jobs:
               ps -ef | grep '[t]oralld' || true
               exit 1
             fi
-            torall on --socket /run/torall-test.sock --dbus=none --json --yes | grep -q '"phase": "on"'
-            torall status --socket /run/torall-test.sock --dbus=none --json | grep -q '"protected": true'
-            torall off --socket /run/torall-test.sock --dbus=none --json | grep -q '"phase": "off"'
+            if ! torall on --socket /run/torall-test.sock --dbus=none --yes > /tmp/on.out 2> /tmp/on.err; then
+              echo "torall on failed"
+              cat /tmp/on.out /tmp/on.err || true
+              exit 1
+            fi
+            cat /tmp/on.out
+            torall status --socket /run/torall-test.sock --dbus=none --json > /tmp/status.json
+            cat /tmp/status.json
+            if ! grep -q '"phase": "on"' /tmp/status.json; then
+              echo "unexpected status after on"
+              exit 1
+            fi
+            if ! grep -q '"protected": true' /tmp/status.json; then
+              echo "shield is not protected after on"
+              exit 1
+            fi
+            torall off --socket /run/torall-test.sock --dbus=none --json > /tmp/off.json
+            cat /tmp/off.json
+            if ! grep -q '"phase": "off"' /tmp/off.json; then
+              echo "unexpected status after off"
+              exit 1
+            fi
             kill "$pid"
             wait "$pid" 2>/dev/null || true
 
