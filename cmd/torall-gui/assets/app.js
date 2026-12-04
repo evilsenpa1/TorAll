@@ -77,7 +77,7 @@ const I18N = {
     noDaemon: "нет связи с toralld",
     runtimeMissing: "Wails runtime не загрузился",
     busy: "Выполняю...",
-    aboutText: "TorAll направляет TCP через Tor, DNS — в DNSPort, блокирует прямой UDP и IPv6. Это не делает браузер анонимным: fingerprint, cookies и логины остаются. UDP через Tor не идёт. При падении Tor трафик блокируется. TorAll не заменяет Tor Browser, Whonix или Qubes.",
+    aboutText: "TorAll направляет TCP через Tor, DNS — в DNSPort, блокирует прямой UDP и IPv6. Это не делает браузер анонимным: fingerprint, cookies и логины остаются. UDP через Tor не идёт. При падении Tor трафик блокируется. TorAll не заменяет Tor Browser, Whonix или Qubes. Закрытие окна не выключает щит: если Tor был включён, он остаётся включённым.",
   },
   en: {
     langButton: "RU",
@@ -155,7 +155,7 @@ const I18N = {
     noDaemon: "no connection to toralld",
     runtimeMissing: "Wails runtime did not load",
     busy: "Working...",
-    aboutText: "TorAll sends TCP through Tor and DNS to DNSPort, and blocks direct UDP and IPv6. It does not make a browser anonymous: fingerprints, cookies and logins remain. UDP does not go through Tor. If Tor dies, traffic is blocked. TorAll is not a replacement for Tor Browser, Whonix or Qubes.",
+    aboutText: "TorAll sends TCP through Tor and DNS to DNSPort, and blocks direct UDP and IPv6. It does not make a browser anonymous: fingerprints, cookies and logins remain. UDP does not go through Tor. If Tor dies, traffic is blocked. TorAll is not a replacement for Tor Browser, Whonix or Qubes. Closing the window does not turn the shield off: if Tor was on, it stays on.",
   },
 };
 
