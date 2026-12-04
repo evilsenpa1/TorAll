@@ -12,10 +12,12 @@ import (
 )
 
 type fakeCtrl struct {
-	mu       sync.Mutex
-	st       engine.Status
-	onCalls  int
-	offCalls int
+	mu           sync.Mutex
+	st           engine.Status
+	onCalls      int
+	offCalls     int
+	autostart    bool
+	autostartSet int
 }
 
 func (f *fakeCtrl) Status(context.Context) engine.Status {
@@ -46,6 +48,20 @@ func (f *fakeCtrl) Confirm(context.Context) (engine.Status, error) {
 
 func (f *fakeCtrl) NewCircuit(context.Context) (engine.Status, error) {
 	return f.Status(context.Background()), nil
+}
+
+func (f *fakeCtrl) GetAutostart(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.autostart, nil
+}
+
+func (f *fakeCtrl) SetAutostart(_ context.Context, enabled bool) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autostart = enabled
+	f.autostartSet++
+	return enabled, nil
 }
 
 type recordAuth struct {
@@ -110,6 +126,21 @@ func TestServiceOverSessionBus(t *testing.T) {
 	}
 	if auth.lastSender() == "" {
 		t.Fatal("authorizer did not receive the D-Bus sender")
+	}
+
+	enabled, err := client.SetAutostart(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || ctrl.autostartSet != 1 {
+		t.Fatalf("SetAutostart = %v, calls = %d", enabled, ctrl.autostartSet)
+	}
+	got, err := client.GetAutostart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got {
+		t.Fatal("GetAutostart = false")
 	}
 
 	auth.setErr(errors.New("denied by test"))

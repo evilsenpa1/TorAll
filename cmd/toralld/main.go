@@ -12,7 +12,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
+	"torall/internal/boot"
 	"torall/internal/checks"
 	"torall/internal/config"
 	"torall/internal/dbusapi"
@@ -25,6 +27,21 @@ import (
 )
 
 const version = "0.2.0-dev"
+
+// daemonControl is the engine plus the boot-autostart preference exposed over
+// D-Bus.
+type daemonControl struct {
+	*engine.Engine
+	boot boot.Manager
+}
+
+func (d *daemonControl) GetAutostart(ctx context.Context) (bool, error) {
+	return d.boot.Enabled(ctx)
+}
+
+func (d *daemonControl) SetAutostart(ctx context.Context, enabled bool) (bool, error) {
+	return d.boot.SetEnabled(ctx, enabled)
+}
 
 func main() {
 	configPath := flag.String("config", config.DefaultPath, "path to config file")
@@ -77,6 +94,29 @@ func main() {
 	}
 	defer eng.Close()
 
+	control := &daemonControl{
+		Engine: eng,
+		boot: boot.Manager{
+			Path:      boot.DefaultPath,
+			Unit:      cfg.DaemonUnit(),
+			Systemctl: "systemctl",
+		},
+	}
+
+	// Boot autostart is opt-in. Apply the firewall before the control socket
+	// becomes ready so network-online.target does not release network clients
+	// before the shield is in place. Tor itself gets the normal UID exemption
+	// and can bootstrap while other traffic is blocked.
+	if !*dryRun && control.boot.AutoOn() {
+		log.Info("boot autostart enabled")
+		if _, err := eng.TurnOn(ctx, false, true); err != nil {
+			log.Error("boot autostart", "err", err)
+		} else {
+			waitForFirewall(ctx, eng, log)
+			go autoConfirm(ctx, eng, log)
+		}
+	}
+
 	mode := *dbusMode
 	if mode == "auto" {
 		if *dryRun {
@@ -94,7 +134,7 @@ func main() {
 		if *dryRun || mode == "session" {
 			auth = dbusapi.AllowAll{}
 		}
-		svc := &dbusapi.Service{Ctrl: eng, Auth: auth, Log: log}
+		svc := &dbusapi.Service{Ctrl: control, Auth: auth, Log: log}
 		if err := svc.Start(ctx, mode); err != nil {
 			// Keep the root-only socket usable even if D-Bus is unavailable.
 			log.Error("dbus service failed", "err", err)
@@ -104,19 +144,19 @@ func main() {
 	handler := func(reqCtx context.Context, req ipc.Request) ipc.Response {
 		switch req.Command {
 		case "on":
-			_, err := eng.TurnOn(reqCtx, req.Remote, req.AllowRemote)
-			return reply(eng.Status(reqCtx), err)
+			_, err := control.TurnOn(reqCtx, req.Remote, req.AllowRemote)
+			return reply(control.Status(reqCtx), err)
 		case "off":
-			_, err := eng.TurnOff(reqCtx)
-			return reply(eng.Status(reqCtx), err)
+			_, err := control.TurnOff(reqCtx)
+			return reply(control.Status(reqCtx), err)
 		case "confirm":
-			_, err := eng.Confirm(reqCtx)
-			return reply(eng.Status(reqCtx), err)
+			_, err := control.Confirm(reqCtx)
+			return reply(control.Status(reqCtx), err)
 		case "newnym":
-			st, err := eng.NewCircuit(reqCtx)
+			st, err := control.NewCircuit(reqCtx)
 			return reply(st, err)
 		case "status":
-			return ipc.Response{OK: true, Status: statusPtr(eng.Status(reqCtx))}
+			return ipc.Response{OK: true, Status: statusPtr(control.Status(reqCtx))}
 		default:
 			return ipc.Response{Error: fmt.Sprintf("unknown command %q", req.Command)}
 		}
@@ -161,6 +201,56 @@ func main() {
 		}
 	}
 	log.Info("toralld stopped")
+}
+
+// waitForFirewall blocks boot readiness until the fail-closed table exists (or
+// the enable attempt already failed). It is best-effort: systemd still gets
+// READY after the timeout so a broken firewall cannot hang the boot forever.
+func waitForFirewall(ctx context.Context, eng *engine.Engine, log *slog.Logger) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := eng.Status(ctx)
+		if st.FirewallPresent {
+			return
+		}
+		if st.Phase == state.PhaseError || st.Phase == state.PhaseOff {
+			return
+		}
+		if time.Now().After(deadline) {
+			log.Warn("boot autostart: firewall did not appear in time")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// autoConfirm finishes a boot-time enable without a human at the keyboard.
+// It only touches PENDING_CONFIRM; failures keep the normal rollback path.
+func autoConfirm(ctx context.Context, eng *engine.Engine, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	for {
+		st := eng.Status(ctx)
+		switch st.Phase {
+		case state.PhasePending:
+			if _, err := eng.Confirm(ctx); err != nil {
+				log.Error("boot autostart: confirm failed", "err", err)
+			}
+			return
+		case state.PhaseArming:
+		default:
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // notifyReady tells systemd that the control socket is usable.

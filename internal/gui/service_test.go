@@ -12,12 +12,13 @@ import (
 )
 
 type fakeController struct {
-	status  engine.Status
-	on      int
-	off     int
-	confirm int
-	nym     int
-	err     error
+	status    engine.Status
+	on        int
+	off       int
+	confirm   int
+	nym       int
+	autostart bool
+	err       error
 }
 
 func (f *fakeController) Status(context.Context) (engine.Status, error) {
@@ -45,6 +46,15 @@ func (f *fakeController) Confirm(context.Context) (engine.Status, error) {
 func (f *fakeController) NewNym(context.Context) (engine.Status, error) {
 	f.nym++
 	return f.status, f.err
+}
+
+func (f *fakeController) GetAutostart(context.Context) (bool, error) {
+	return f.autostart, f.err
+}
+
+func (f *fakeController) SetAutostart(_ context.Context, enabled bool) (bool, error) {
+	f.autostart = enabled
+	return enabled, f.err
 }
 
 type fakeChecker struct {
@@ -103,6 +113,16 @@ func TestStatusAndToggle(t *testing.T) {
 	}
 	if c.on != 2 {
 		t.Fatalf("Toggle should turn on from off, TurnOn calls = %d", c.on)
+	}
+	enabled, err := svc.SetAutostart(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
+		t.Fatal("SetAutostart = false")
+	}
+	if got, err := svc.GetAutostart(context.Background()); err != nil || !got {
+		t.Fatalf("GetAutostart = %v, %v", got, err)
 	}
 }
 

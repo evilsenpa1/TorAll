@@ -57,6 +57,32 @@ func (c *Client) NewNym(ctx context.Context) (engine.Status, error) {
 	return c.call(ctx, "NewCircuit")
 }
 
+// GetAutostart reports whether the shield starts at boot.
+func (c *Client) GetAutostart(ctx context.Context) (bool, error) {
+	return c.callBool(ctx, "GetAutostart")
+}
+
+// SetAutostart enables or disables the boot-time shield.
+func (c *Client) SetAutostart(ctx context.Context, enabled bool) (bool, error) {
+	return c.callBool(ctx, "SetAutostart", enabled)
+}
+
+func (c *Client) callBool(ctx context.Context, method string, args ...any) (bool, error) {
+	call := c.obj.CallWithContext(ctx, Interface+"."+method, 0, args...)
+	if call.Err != nil {
+		return false, fmt.Errorf("%s: %w", method, call.Err)
+	}
+	var raw string
+	if err := call.Store(&raw); err != nil {
+		return false, fmt.Errorf("%s: decode reply: %w", method, err)
+	}
+	var value bool
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return false, fmt.Errorf("%s: parse bool: %w", method, err)
+	}
+	return value, nil
+}
+
 func (c *Client) call(ctx context.Context, method string, args ...any) (engine.Status, error) {
 	call := c.obj.CallWithContext(ctx, Interface+"."+method, 0, args...)
 	if call.Err != nil {

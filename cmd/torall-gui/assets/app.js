@@ -57,6 +57,14 @@ const I18N = {
     protected: "Защита",
     since: "С момента",
     notifications: "Уведомления",
+    autostart: "Автозапуск при загрузке",
+    autostartHint: "Включать щит при старте системы, до остальных подключений. По умолчанию выключено.",
+    autostartTitle: "Включить автозапуск?",
+    autostartText: "При следующей загрузке TorAll включит щит до того, как сеть станет доступна другим приложениям.",
+    autostartWarning: "Если Tor не поднимется, щит откатится. Не включайте на удалённой машине: SSH может отвалиться до отката.",
+    autostartConfirm: "Включить автозапуск",
+    autostartOn: "Автозапуск включён",
+    autostartOff: "Автозапуск отключён",
     allowLan: "Allow LAN",
     allowLanOn: "разрешён",
     allowLanOff: "запрещён",
@@ -135,6 +143,14 @@ const I18N = {
     protected: "Protection",
     since: "Since",
     notifications: "Notifications",
+    autostart: "Start at boot",
+    autostartHint: "Turn the shield on at boot before other connections. Off by default.",
+    autostartTitle: "Enable boot autostart?",
+    autostartText: "On the next boot TorAll will enable the shield before the network is available to other applications.",
+    autostartWarning: "If Tor fails to start, the shield rolls back. Do not enable this on a remote machine: SSH may drop before the rollback.",
+    autostartConfirm: "Enable autostart",
+    autostartOn: "Autostart enabled",
+    autostartOff: "Autostart disabled",
     allowLan: "Allow LAN",
     allowLanOn: "allowed",
     allowLanOff: "blocked",
@@ -167,6 +183,7 @@ const state = {
   busy: false,
   checking: false,
   trayAvailable: true,
+  autostart: false,
 };
 
 function t(key, vars = {}) {
@@ -333,6 +350,59 @@ async function refreshSettings() {
   }
 }
 
+async function refreshAutostart() {
+  try {
+    state.autostart = !!(await call("GetAutostart"));
+    $("autostart").checked = state.autostart;
+    setText("autostartHint", state.autostart ? t("autostartOn") : t("autostartOff"));
+  } catch (err) {
+    console.warn("autostart", err);
+  }
+}
+
+function openAutostartModal() {
+  setText("autostartTitle", t("autostartTitle"));
+  setText("autostartText", t("autostartText"));
+  setText("autostartWarning", t("autostartWarning"));
+  setText("autostartConfirm", t("autostartConfirm"));
+  setText("autostartCancel", t("cancel"));
+  show("autostartModal");
+}
+
+function closeAutostartModal() {
+  hide("autostartModal");
+  const box = $("autostart");
+  if (box) box.checked = state.autostart;
+}
+
+async function confirmAutostart() {
+  closeAutostartModal();
+  try {
+    state.autostart = !!(await call("SetAutostart", true));
+    $("autostart").checked = state.autostart;
+    setText("autostartHint", state.autostart ? t("autostartOn") : t("autostartOff"));
+  } catch (err) {
+    $("autostart").checked = state.autostart;
+    setError(String(err));
+  }
+}
+
+async function onAutostartChange(event) {
+  if (event.target.checked) {
+    // Do not apply until the user confirms the warning.
+    openAutostartModal();
+    return;
+  }
+  try {
+    state.autostart = !!(await call("SetAutostart", false));
+    event.target.checked = state.autostart;
+    setText("autostartHint", state.autostart ? t("autostartOn") : t("autostartOff"));
+  } catch (err) {
+    event.target.checked = state.autostart;
+    setError(String(err));
+  }
+}
+
 async function refreshConfig() {
   try {
     const cfg = await call("ConfigSummary");
@@ -490,6 +560,13 @@ function applyStatic() {
   setText("lblProtected", t("protected"));
   setText("lblSince", t("since"));
   setText("lblNotifications", t("notifications"));
+  setText("lblAutostart", t("autostart"));
+  setText("autostartHint", state.autostart ? t("autostartOn") : t("autostartOff"));
+  setText("autostartTitle", t("autostartTitle"));
+  setText("autostartText", t("autostartText"));
+  setText("autostartWarning", t("autostartWarning"));
+  setText("autostartConfirm", t("autostartConfirm"));
+  setText("autostartCancel", t("cancel"));
   setText("lblAllowLan", t("allowLan"));
   setText("allowLanHint", t("allowLanHint", { path: state.config?.path || "/etc/torall/config.json" }));
   setText("reportTitle", t("reportTitle"));
@@ -535,6 +612,12 @@ function init() {
   $("armCancel").addEventListener("click", closeArmModal);
   $("armModal").addEventListener("click", (event) => {
     if (event.target === $("armModal")) closeArmModal();
+  });
+  $("autostart").addEventListener("change", onAutostartChange);
+  $("autostartConfirm").addEventListener("click", confirmAutostart);
+  $("autostartCancel").addEventListener("click", closeAutostartModal);
+  $("autostartModal").addEventListener("click", (event) => {
+    if (event.target === $("autostartModal")) closeAutostartModal();
   });
   $("hide").addEventListener("click", () => {
     try {
@@ -583,6 +666,7 @@ function init() {
     .catch(() => {});
   refreshStatus();
   refreshSettings();
+  refreshAutostart();
   refreshConfig();
   setInterval(refreshStatus, 3000);
 }

@@ -1,8 +1,12 @@
 [Unit]
 Description=TorAll control daemon
 Documentation=file:///usr/share/doc/torall/README.md
-After=network-online.target dbus.service
-Wants=network-online.target
+# Start before network-online so an opt-in boot shield can block traffic
+# before ordinary network clients are released. Tor itself starts slightly
+# later and bootstraps while clients are already blocked.
+After=local-fs.target network.target dbus.service
+Wants=network.target
+Before=network-online.target
 StartLimitBurst=5
 StartLimitIntervalSec=30
 # If the daemon crash-loops, open the network instead of locking the user out.
@@ -39,4 +43,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
-# No [Install] on purpose: v1 must not autostart. Start it manually.
+# Opt-in autostart: postinst does not enable this unit. The GUI toggle calls
+# systemctl enable; the default remains disabled.
+[Install]
+WantedBy=multi-user.target

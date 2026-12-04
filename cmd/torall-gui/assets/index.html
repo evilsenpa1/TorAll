@@ -88,6 +88,11 @@
       <span id="lblNotifications">Уведомления</span>
       <input type="checkbox" id="notifications" checked>
     </label>
+    <label class="row">
+      <span id="lblAutostart">Автозапуск при загрузке</span>
+      <input type="checkbox" id="autostart">
+    </label>
+    <p id="autostartHint" class="hint"></p>
     <div class="row">
       <span id="lblAllowLan">Allow LAN</span>
       <span id="allowLan" class="pill">—</span>
@@ -99,6 +104,18 @@
     <h2 id="aboutTitle">О защите</h2>
     <p id="aboutText"></p>
   </section>
+
+  <div id="autostartModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="autostartTitle">
+    <div class="modal-card">
+      <h2 id="autostartTitle">Включить автозапуск?</h2>
+      <p id="autostartText"></p>
+      <p id="autostartWarning" class="hint"></p>
+      <div class="modal-actions">
+        <button id="autostartCancel" class="secondary" type="button">Отмена</button>
+        <button id="autostartConfirm" class="primary" type="button">Включить автозапуск</button>
+      </div>
+    </div>
+  </div>
 
   <div id="armModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="armTitle">
     <div class="modal-card">

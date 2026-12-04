@@ -89,6 +89,14 @@ func (s *GuiService) SetNotifications(ctx context.Context, enabled bool) (gui.Se
 	return s.Service.SetNotifications(ctx, enabled)
 }
 
+func (s *GuiService) GetAutostart(ctx context.Context) (bool, error) {
+	return s.Service.GetAutostart(ctx)
+}
+
+func (s *GuiService) SetAutostart(ctx context.Context, enabled bool) (bool, error) {
+	return s.Service.SetAutostart(ctx, enabled)
+}
+
 func (s *GuiService) Version(context.Context) string { return appVersion }
 
 func main() {

@@ -28,6 +28,8 @@ type Controller interface {
 	TurnOff(context.Context) (engine.Status, error)
 	Confirm(context.Context) (engine.Status, error)
 	NewCircuit(context.Context) (engine.Status, error)
+	GetAutostart(context.Context) (bool, error)
+	SetAutostart(context.Context, bool) (bool, error)
 }
 
 // Authorizer decides whether a caller may change the shield state.
@@ -143,6 +145,25 @@ func (s *Service) NewCircuit(sender dbus.Sender) (string, *dbus.Error) {
 	return encodeErr(st, err)
 }
 
+// GetAutostart is read-only and does not require polkit.
+func (s *Service) GetAutostart(_ dbus.Sender) (string, *dbus.Error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	enabled, err := s.Ctrl.GetAutostart(ctx)
+	return encodeBool(enabled, err)
+}
+
+// SetAutostart enables or disables boot-time shield start. Polkit gates it.
+func (s *Service) SetAutostart(sender dbus.Sender, enabled bool) (string, *dbus.Error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := s.authorize(ctx, sender, true); err != nil {
+		return "", err
+	}
+	got, err := s.Ctrl.SetAutostart(ctx, enabled)
+	return encodeBool(got, err)
+}
+
 func (s *Service) authorize(ctx context.Context, sender dbus.Sender, interactive bool) *dbus.Error {
 	if s.Auth == nil {
 		return nil
@@ -169,6 +190,17 @@ func encode(st engine.Status) (string, *dbus.Error) {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return "", dbus.NewError("org.torall.Error", []interface{}{err.Error()})
+	}
+	return string(b), nil
+}
+
+func encodeBool(value bool, err error) (string, *dbus.Error) {
+	if err != nil {
+		return "", dbus.NewError("org.torall.Error", []interface{}{err.Error()})
+	}
+	b, merr := json.Marshal(value)
+	if merr != nil {
+		return "", dbus.NewError("org.torall.Error", []interface{}{merr.Error()})
 	}
 	return string(b), nil
 }

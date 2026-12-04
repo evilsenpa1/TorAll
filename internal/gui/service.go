@@ -27,6 +27,8 @@ type Controller interface {
 	TurnOff(context.Context) (engine.Status, error)
 	Confirm(context.Context) (engine.Status, error)
 	NewNym(context.Context) (engine.Status, error)
+	GetAutostart(context.Context) (bool, error)
+	SetAutostart(context.Context, bool) (bool, error)
 }
 
 // Checker runs the client-side leak checks.
@@ -206,6 +208,25 @@ func (s *Service) NewNym(ctx context.Context) (engine.Status, error) {
 		return st, err
 	}
 	return st, nil
+}
+
+// GetAutostart reports whether the daemon starts the shield at boot.
+func (s *Service) GetAutostart(ctx context.Context) (bool, error) {
+	c, err := s.ensureClient()
+	if err != nil {
+		return false, err
+	}
+	return c.GetAutostart(ctx)
+}
+
+// SetAutostart enables or disables boot-time shield start. It changes the next
+// boot only; the current shield state is untouched.
+func (s *Service) SetAutostart(ctx context.Context, enabled bool) (bool, error) {
+	c, err := s.ensureClient()
+	if err != nil {
+		return false, err
+	}
+	return c.SetAutostart(ctx, enabled)
 }
 
 // Check runs the same client-side checks as `torall check`.
