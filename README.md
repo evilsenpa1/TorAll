@@ -74,6 +74,7 @@ sudo systemctl disable --now torall torall-tor 2>/dev/null || true
 sudo rm -f /etc/systemd/system/torall*.service
 sudo rm -f /usr/bin/torall /usr/bin/toralld
 sudo rm -f /etc/dbus-1/system.d/org.torall.conf
+sudo rm -f /usr/share/dbus-1/system-services/org.torall.Control1.service
 sudo rm -f /usr/share/polkit-1/actions/org.torall.policy
 sudo rm -f /usr/share/man/man1/torall.1
 sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld 2>/dev/null || true
@@ -96,6 +97,7 @@ sudo systemctl reload dbus 2>/dev/null || true
 | `torall.service` | unit демона | не включён в автозапуск |
 | `/usr/lib/torall/on-failure.sh` | OnFailure guard | нет |
 | `/etc/dbus-1/system.d/org.torall.conf` | D-Bus policy | нет |
+| `/usr/share/dbus-1/system-services/org.torall.Control1.service` | запуск демона по запросу | нет |
 | `/usr/share/polkit-1/actions/org.torall.policy` | polkit-действие | нет |
 | `/etc/apparmor.d/usr.bin.toralld` | AppArmor-профиль демона | нет |
 | таблица `inet torall` | правила nftables в ядре | да, удаляется одной командой |
@@ -276,6 +278,7 @@ GTK4/WebKitGTK dev-пакеты).
 - `/usr/lib/systemd/system/torall*.service`
 - `/etc/torall/config.json` (conffile)
 - `/etc/dbus-1/system.d/org.torall.conf`
+- `/usr/share/dbus-1/system-services/org.torall.Control1.service`
 - `/usr/share/polkit-1/actions/org.torall.policy`
 - `/usr/lib/torall/on-failure.sh`
 - `/etc/apparmor.d/usr.bin.toralld`
@@ -290,14 +293,24 @@ GTK4/WebKitGTK dev-пакеты).
 - `/usr/share/icons/hicolor/scalable/apps/torall.svg`
 - `/usr/share/man/man1/torall-gui.1`
 
-Пакет **не** включает и **не** запускает сервисы. После установки:
+Пакет **не** включает сервис при загрузке. Демон стартует по первому запросу
+через D-Bus activation, поэтому ручной `systemctl start` не обязателен:
+
+```bash
+torall doctor
+torall status        # первый запрос запускает toralld
+torall-gui           # или из меню приложений
+torall on
+```
+
+Если хочется запустить демон заранее:
 
 ```bash
 sudo systemctl start torall
-torall doctor
-torall status        # без sudo для активного пользователя
-torall on
 ```
+
+Автозапуска при boot по-прежнему нет: после перезагрузки демон не работает,
+пока его не попросит GUI/CLI.
 
 Удаление:
 
@@ -348,6 +361,7 @@ torall on
 - `/etc/torall/config.json` (если файла ещё нет)
 - `/etc/tor/torall/`
 - `/etc/dbus-1/system.d/org.torall.conf`
+- `/usr/share/dbus-1/system-services/org.torall.Control1.service`
 - `/usr/share/polkit-1/actions/org.torall.policy`
 - `/usr/lib/torall/on-failure.sh`
 - `/etc/apparmor.d/usr.bin.toralld`

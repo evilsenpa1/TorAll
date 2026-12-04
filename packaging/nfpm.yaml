@@ -74,6 +74,10 @@ contents:
     dst: /etc/dbus-1/system.d/org.torall.conf
     file_info:
       mode: 0644
+  - src: packaging/dbus/org.torall.Control1.service
+    dst: /usr/share/dbus-1/system-services/org.torall.Control1.service
+    file_info:
+      mode: 0644
   - src: packaging/polkit/org.torall.policy
     dst: /usr/share/polkit-1/actions/org.torall.policy
     file_info:

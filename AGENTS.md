@@ -79,6 +79,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D28 | M4 без apt-репозитория: `.deb` как CI artifact, GitHub Release только по тегу `v*` | зафиксировано |
 | D29 | `apt remove` чистит state и снимает правила; `apt purge` удаляет конфиг и Tor-данные | зафиксировано |
 | D30 | `torall.service` без `NoNewPrivileges`; AppArmor `Ux` для helper-утилит требует этого | зафиксировано |
+| D31 | `toralld` стартует по D-Bus activation при первом GUI/CLI-запросе; автозапуска при boot нет | зафиксировано |
 
 Если агент хочет изменить любой пункт — сначала обновляет таблицу и журнал
 решений, потом код.
@@ -454,6 +455,8 @@ DEGRADED ──TurnOff──> OFF
 - Сборка — nfpm, `make package`; сейчас только `amd64`.
 - `postinst` создаёт каталоги, делает `daemon-reload`, reload D-Bus и
   загружает AppArmor-профиль; **не** включает и не запускает юниты.
+- `/usr/share/dbus-1/system-services/org.torall.Control1.service` запускает
+  `toralld` по первому запросу GUI/CLI. Это не автозапуск при boot.
 - `prerm` на remove/purge останавливает `torall` и `torall-tor`, удаляет
   только таблицу `inet torall`, чистит state и снимает AppArmor-профиль.
 - `postrm purge` удаляет `/etc/torall`, `/etc/tor/torall`, `/var/lib/torall`,
@@ -823,6 +826,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | GUI: защита от случайного включения | модальное подтверждение, трей не включает напрямую, recovery-баннер и откат через демон |
 | 2026-12-04 | GUI: отдельный пакет `torall-gui` | GTK/WebKit не нужны headless-системам; `torall` остаётся базовым пакетом |
 | 2026-12-04 | `NoNewPrivileges=no` для torall | AppArmor `Ux` для nft/systemctl/pkcheck/tor иначе получает `operation not permitted`; остальной systemd-hardening и профиль toralld сохранены |
+| 2026-12-04 | D-Bus activation для toralld | новый пользователь запускает GUI/CLI без sudo и без ручного `systemctl start`; это не автозапуск при boot |
 
 ---
 

@@ -22,7 +22,7 @@ fi
 install -d -m 0755 /etc/torall /etc/tor/torall
 install -d -m 0700 -o debian-tor -g debian-tor /var/lib/tor/torall
 install -d -m 0755 /usr/share/doc/torall /usr/lib/torall /usr/share/man/man1
-install -d -m 0755 /etc/dbus-1/system.d /usr/share/polkit-1/actions /etc/apparmor.d
+install -d -m 0755 /etc/dbus-1/system.d /usr/share/dbus-1/system-services /usr/share/polkit-1/actions /etc/apparmor.d
 install -m 0755 "$src/packaging/on-failure.sh" /usr/lib/torall/on-failure.sh
 
 install -m 0755 "$src/bin/torall" /usr/bin/torall
@@ -42,6 +42,7 @@ install -m 0644 "$src/packaging/systemd/torall-restore.service" /etc/systemd/sys
 install -m 0755 "$src/scripts/emergency-restore.sh" /usr/share/doc/torall/emergency-restore.sh
 
 install -m 0644 "$src/packaging/dbus/org.torall.conf" /etc/dbus-1/system.d/org.torall.conf
+install -m 0644 "$src/packaging/dbus/org.torall.Control1.service" /usr/share/dbus-1/system-services/org.torall.Control1.service
 install -m 0644 "$src/packaging/polkit/org.torall.policy" /usr/share/polkit-1/actions/org.torall.policy
 install -m 0644 "$src/packaging/apparmor/usr.bin.toralld" /etc/apparmor.d/usr.bin.toralld
 
@@ -70,6 +71,7 @@ Uninstall / rollback:
   sudo rm -f /etc/systemd/system/torall*.service
   sudo rm -f /usr/bin/torall /usr/bin/toralld
   sudo rm -f /etc/dbus-1/system.d/org.torall.conf
+  sudo rm -f /usr/share/dbus-1/system-services/org.torall.Control1.service
   sudo rm -f /usr/share/polkit-1/actions/org.torall.policy
   sudo rm -f /usr/share/man/man1/torall.1
   sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld 2>/dev/null || true

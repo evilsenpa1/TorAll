@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.torall.Control1
+Exec=/usr/bin/toralld --config /etc/torall/config.json
+User=root
+SystemdService=torall.service
