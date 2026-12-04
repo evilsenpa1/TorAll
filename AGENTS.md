@@ -200,7 +200,7 @@ TorAll/
   cmd/
     torall/            # CLI
     toralld/           # демон
-    torall-gui/        # GUI (позже)
+    torall-gui/        # GUI (Wails v3, M5)
   internal/
     config/            # конфиг, дефолты, валидация
     torrc/             # генерация и проверка torrc
@@ -213,6 +213,7 @@ TorAll/
     dbusapi/           # system/session D-Bus + polkit
     checks/            # проверки утечек
     state/             # персистентное состояние и prev-state
+    gui/               # headless-логика GUI (без Wails/GTK)
   packaging/
     nfpm.yaml          # .deb
     scripts/           # postinst/prerm/postrm
@@ -495,6 +496,23 @@ DEGRADED ──TurnOff──> OFF
 
 ---
 
+### 5.9 GUI (M5)
+
+- `cmd/torall-gui` — Wails v3.1.0, build tag `gui`, статические ассеты
+  встроены через `embed`; Node/Vite не обязательны.
+- `internal/gui` — headless-сервис без Wails/GTK: D-Bus-клиент, проверки,
+  настройки, тесты.
+- Трей: статус, вкл/выкл, открыть, проверить, выход. Закрытие окна прячет
+  его в трей.
+- Окно: большой тумблер, честные фазы, подтверждение, отчёт проверки,
+  детали, настройки, «О защите», RU/EN.
+- `allow_lan` пока read-only: GUI не может менять `/etc/torall/config.json`
+  без root. Уведомления — in-app toast; системные уведомления позже.
+- Сборка: `make gui-build` (CGO, GTK4/WebKitGTK 6.0 dev). Обычный
+  `go build ./...` собирает stub без GTK.
+- Не сделано: `.deb` для `torall-gui`, системные уведомления, редактирование
+  AllowLAN, тест на Kubuntu/Plasma Wayland и HiDPI.
+
 ## 6. План разработки
 
 Каждый этап заканчивается работающим артефактом и обновлением этого файла.
@@ -580,12 +598,15 @@ DEGRADED ──TurnOff──> OFF
 
 ### M5. GUI (1–2 недели)
 
-- [ ] трей (StatusNotifierItem) и меню: вкл/выкл, статус, открыть, выйти
-- [ ] окно: большой тумблер, статус, «Проверить защиту», настройки
-- [ ] настройки v1: AllowLAN, уведомления, «О защите»
+- [x] каркас `cmd/torall-gui` на Wails v3.1.0, build tag `gui`
+- [x] трей (StatusNotifierItem) и меню: вкл/выкл, статус, открыть, проверить, выйти
+- [x] окно: большой тумблер, статус, «Проверить защиту», детали
+- [x] настройки v1: AllowLAN (read-only), уведомления, «О защите»
+- [x] обработка ошибок и DEGRADED без паники
+- [x] локализация RU/EN, базовая тема и иконка трея
 - [ ] автозапуск (только opt-in, default off) и отдельный режим IPv6 — после v1, с бэкапом и откатом
-- [ ] обработка ошибок и DEGRADED без паники
-- [ ] иконки/тема, локализация RU/EN
+- [ ] пакет `torall-gui` в .deb
+- [ ] тест на Kubuntu Plasma Wayland/X11: трей, HiDPI, шрифты
 
 **Готово, когда:** пользователь без терминала включает/выключает щит и видит
 честный статус; при падении Tor видит «заблокировано», а не «всё ок».
@@ -784,6 +805,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | M4: без apt-репозитория | `.deb` как artifact; Release только по тегу, без спама на каждый push |
 | 2026-12-04 | apt remove чистит state | иначе reinstall может восстановить старое «on» и неожиданно включить firewall |
 | 2026-12-04 | Kubuntu-специфика перенесена в M5 | M4-пакет не содержит GUI; KDE-слой — polkit-агент и трей — проверяется вместе с GUI |
+| 2026-12-04 | M5: Wails v3.1, статические assets | не тащим Node/Vite в сборку; `internal/gui` тестируется без GTK |
 
 ---
 

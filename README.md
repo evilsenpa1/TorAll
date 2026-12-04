@@ -8,9 +8,9 @@ Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечно
 `restore`; `--json` для всех команд, man-страница и CI. Управление — через
 system D-Bus + polkit без sudo; root-сокет остаётся fallback. `.deb` (M4,
 amd64) проверен в systemd-контейнере Ubuntu 26.04: install, `torall on`,
-remove при включённом щите, purge и AppArmor enforce. Осталось: arm64 и GUI
-(M5, Wails v3); Kubuntu-специфика (polkit-агент KDE, трей) проверяется вместе
-с GUI.
+remove при включённом щите, purge и AppArmor enforce. GUI-каркас на Wails v3
+собирается и содержит трей, окно, проверку и настройки. Осталось: `.deb` для
+GUI, тест на Kubuntu/Plasma (Wayland/X11, HiDPI, трей) и arm64.
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
 раздел «Откат».
@@ -342,6 +342,35 @@ torall on
 Он **не** запускает и **не** включает сервисы. Это делаете вы. Скрипт
 перезагружает D-Bus-политику, если `dbus` активен, и загружает AppArmor-профиль.
 
+## GUI (M5)
+
+GUI — отдельный непривилегированный процесс на Wails v3.1.0. Он общается с
+демоном только через system D-Bus.
+
+Сборка:
+
+```bash
+sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+make gui-build
+make gui-run
+```
+
+Что уже есть:
+
+- трей: статус, включить/выключить, открыть, проверить, выход;
+- окно: большой тумблер, честный статус, подтверждение, «Проверить защиту»,
+  детали, настройки, «О защите»;
+- RU/EN, тёмная тема, детект `degraded`;
+- `allow_lan` показан read-only: менять `/etc/torall/config.json` может только
+  root;
+- уведомления пока in-app toast, системные — позже.
+
+Обычный `go build ./...` собирает stub без GTK, поэтому `make check` не требует
+GUI-библиотек. Для GUI нужен `-tags gui` и CGO.
+
+Пока не сделано: `.deb` для `torall-gui`, системные уведомления, редактирование
+AllowLAN, проверка на Kubuntu Plasma Wayland/X11 и HiDPI.
+
 ### Ручной чек-лист (в VM)
 
 1. `torall on`, подтвердить, `torall status` → `on`.
@@ -500,6 +529,7 @@ make smoke         # end-to-end dry-run через Unix-сокет
 make dbus-smoke    # end-to-end dry-run через session D-Bus
 make package       # .deb через nfpm
 make package-check # dpkg-deb --info/--contents
+make gui-build     # Wails GUI; нужны GTK4/WebKitGTK 6.0 dev
 ```
 
 GitHub Actions на каждый push собирает `.deb` и проверяет install/remove в
@@ -520,6 +550,10 @@ systemd-контейнер. Release создаётся только по тег�
 - `internal/checks` — `torall check`: exit IP, DNS, IPv6, HTTP timings.
 - `cmd/torall` — `--json` для plan/doctor/logs и команд управления,
   включая тесты на фейковом IPC-демоне.
+- `internal/gui` — headless-логика GUI: D-Bus-клиент, настройки, проверки,
+  маппинг статусов; тесты без GTK.
+- `cmd/torall-gui` — Wails v3, трей и окно; собирается `make gui-build`,
+  обычный `go build ./...` использует stub.
 
 ---
 
@@ -540,6 +574,7 @@ internal/checks/     exit IP, DNS, IPv6, HTTP timings
 internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run
+internal/gui/        headless-логика GUI (без Wails/GTK)
 packaging/           nfpm, systemd units, config, D-Bus/polkit, AppArmor, man, installer
 scripts/             socket/D-Bus smoke, emergency restore
 .github/workflows/   CI
