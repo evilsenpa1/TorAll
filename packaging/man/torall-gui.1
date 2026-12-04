@@ -1,0 +1,38 @@
+.TH TORALL-GUI 1 "2026-12-04" "TorAll 0.2.0-dev" "User Commands"
+.SH NAME
+torall-gui \- desktop tray and window for TorAll
+.SH SYNOPSIS
+.B torall-gui
+.SH DESCRIPTION
+.B torall-gui
+is the unprivileged desktop frontend for
+.BR torall (1).
+It shows the shield state, toggles the shield, runs the client-side protection
+check and keeps a tray icon with quick actions.
+.PP
+The process talks to
+.BR toralld
+over the system D-Bus. It never edits nftables, torrc, DNS or sysctl itself;
+polkit authorizes state-changing calls for the active desktop session.
+.PP
+Closing the window hides it to the system tray. Use
+.I Quit
+in the tray menu to stop the process.
+.SH OPTIONS
+The program takes no command-line options.
+.SH FILES
+.TP
+.I ~/.config/torall/gui.json
+GUI-local settings such as notifications.
+.TP
+.I /etc/torall/config.json
+Daemon configuration, shown read-only in the window.
+.SH SEE ALSO
+.BR torall (1),
+.BR toralld (8),
+.BR tor (1),
+.BR nft (8)
+.PP
+The README at
+.I /usr/share/doc/torall/README.md
+contains the full rollback procedure and limitations.

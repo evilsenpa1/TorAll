@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TorAll
+Comment=Transparent Tor shield
+Exec=torall-gui
+Icon=torall
+Terminal=false
+Categories=Network;Security;
+Keywords=tor;privacy;anonymity;firewall;
+StartupWMClass=TorAll

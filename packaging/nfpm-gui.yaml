@@ -1,0 +1,70 @@
+# nfpm configuration for the TorAll GUI package.
+#
+# Build the GUI first (make gui-build), then:
+#   make package-gui
+#
+# The GUI is a separate package so headless systems do not pull GTK4/WebKitGTK.
+
+name: torall-gui
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+
+section: net
+priority: optional
+maintainer: "evilsenpa1 <evilsenpa1@users.noreply.github.com>"
+vendor: "TorAll"
+homepage: "https://github.com/evilsenpa1/TorAll"
+license: "GPL-3.0-or-later"
+
+description: |
+  Desktop tray and window for the TorAll transparent Tor shield.
+  .
+  The GUI is unprivileged and talks to toralld over the system D-Bus. It shows
+  the honest shield state, toggles the shield, runs the client-side protection
+  check and keeps a tray icon. Closing the window hides it to the tray.
+  .
+  This package does not start or enable any service.
+
+depends:
+  - torall
+  - libgtk-4-1
+  - libwebkitgtk-6.0-4
+
+contents:
+  - src: bin/torall-gui
+    dst: /usr/bin/torall-gui
+    file_info:
+      mode: 0755
+
+  - src: packaging/gui/torall-gui.desktop
+    dst: /usr/share/applications/torall-gui.desktop
+    file_info:
+      mode: 0644
+  - src: packaging/icons/torall.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/torall.svg
+    file_info:
+      mode: 0644
+
+  - src: packaging/man/torall-gui.1
+    dst: /usr/share/man/man1/torall-gui.1
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/torall-gui/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/torall-gui/LICENSE
+    file_info:
+      mode: 0644
+  - src: packaging/copyright
+    dst: /usr/share/doc/torall-gui/copyright
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    scripts:
+      postinstall: packaging/scripts/gui-postinstall.sh
+      postremove: packaging/scripts/gui-postremove.sh

@@ -6,7 +6,7 @@ NFPM ?= nfpm
 VERSION ?= 0.2.0~dev0-1
 ARCH ?= $(shell $(GO) env GOARCH)
 
-.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check package package-check gui-build gui-run clean
+.PHONY: all build test smoke dbus-smoke fmt fmt-check vet check package package-check package-gui package-all gui-build gui-run clean
 
 all: build
 
@@ -58,6 +58,17 @@ package: build
 package-check: package
 	dpkg-deb --info $(DIST)/torall_$(VERSION)_$(ARCH).deb
 	dpkg-deb --contents $(DIST)/torall_$(VERSION)_$(ARCH).deb
+
+# The GUI binary must exist first: make gui-build
+package-gui:
+	@test -f $(BIN)/torall-gui || { echo "package-gui: build the GUI first: make gui-build"; exit 1; }
+	mkdir -p $(DIST)
+	VERSION=$(VERSION) ARCH=$(ARCH) $(NFPM) package \
+		--config packaging/nfpm-gui.yaml \
+		--packager deb \
+		--target $(DIST)/torall-gui_$(VERSION)_$(ARCH).deb
+
+package-all: gui-build package package-gui
 
 clean:
 	rm -rf bin $(DIST)
