@@ -78,6 +78,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D27 | AppArmor для `toralld` — отдельный enforce-профиль; `nft`/`systemctl`/`tor` запускаются через `Ux` | зафиксировано |
 | D28 | M4 без apt-репозитория: `.deb` как CI artifact, GitHub Release только по тегу `v*` | зафиксировано |
 | D29 | `apt remove` чистит state и снимает правила; `apt purge` удаляет конфиг и Tor-данные | зафиксировано |
+| D30 | `torall.service` без `NoNewPrivileges`; AppArmor `Ux` для helper-утилит требует этого | зафиксировано |
 
 Если агент хочет изменить любой пункт — сначала обновляет таблицу и журнал
 решений, потом код.
@@ -559,7 +560,7 @@ DEGRADED ──TurnOff──> OFF
 
 ### M2. Демон и применение (1–2 недели)
 
-- [x] `toralld` + systemd units (hardening, `NoNewPrivileges`, `ProtectSystem`)
+- [x] `toralld` + systemd units (hardening, `ProtectSystem`; `NoNewPrivileges=no` из-за AppArmor `Ux`, см. D30)
 - [x] state machine + `state.json`/`prev.json`
 - [x] apply/rollback nft (DNS и sysctl в v1 не меняются)
 - [x] запуск/остановка `torall-tor`, bootstrap через ControlPort
@@ -821,6 +822,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | M5: Wails v3.1, статические assets | не тащим Node/Vite в сборку; `internal/gui` тестируется без GTK |
 | 2026-12-04 | GUI: защита от случайного включения | модальное подтверждение, трей не включает напрямую, recovery-баннер и откат через демон |
 | 2026-12-04 | GUI: отдельный пакет `torall-gui` | GTK/WebKit не нужны headless-системам; `torall` остаётся базовым пакетом |
+| 2026-12-04 | `NoNewPrivileges=no` для torall | AppArmor `Ux` для nft/systemctl/pkcheck/tor иначе получает `operation not permitted`; остальной systemd-hardening и профиль toralld сохранены |
 
 ---
 

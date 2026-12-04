@@ -474,8 +474,10 @@ Kubuntu Plasma Wayland/X11 и HiDPI.
 ## Безопасность
 
 - root только у `toralld`; setuid-бинарников нет.
-- `toralld` ограничен AppArmor-профилем; `nft`, `systemctl` и `tor` запускаются
-  как отдельные утилиты. Если профиль мешает, его можно временно снять:
+- `toralld` ограничен AppArmor-профилем; `nft`, `systemctl`, `pkcheck` и `tor`
+  запускаются как отдельные утилиты (`Ux`). Поэтому в unit стоит
+  `NoNewPrivileges=no`: иначе AppArmor запрещает эти переходы. Остальной
+  systemd-hardening сохранён. Если профиль мешает, его можно временно снять:
   `sudo apparmor_parser -R /etc/apparmor.d/usr.bin.toralld`.
 - Только своя таблица `inet torall`; глобальный `flush ruleset` запрещён.
 - Управление: polkit `org.torall.control` (`allow_active=yes`) и root-сокет

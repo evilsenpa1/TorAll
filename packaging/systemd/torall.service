@@ -24,7 +24,11 @@ StateDirectory=torall
 StateDirectoryMode=0700
 
 # Hardening
-NoNewPrivileges=yes
+# AppArmor runs nft/systemctl/pkcheck/tor through Ux transitions. Those
+# transitions require no_new_privs to stay disabled. toralld itself remains
+# confined by the torall AppArmor profile and the other systemd hardening
+# options below.
+NoNewPrivileges=no
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
