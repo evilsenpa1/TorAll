@@ -8,8 +8,9 @@ Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечно
 `restore`; `--json` для всех команд, man-страница и CI. Управление — через
 system D-Bus + polkit без sudo; root-сокет остаётся fallback. `.deb` (M4,
 amd64) проверен в systemd-контейнере Ubuntu 26.04: install, `torall on`,
-remove при включённом щите, purge и AppArmor enforce. Осталось: Kubuntu,
-arm64 и GUI (M5, Wails v3).
+remove при включённом щите, purge и AppArmor enforce. Осталось: arm64 и GUI
+(M5, Wails v3); Kubuntu-специфика (polkit-агент KDE, трей) проверяется вместе
+с GUI.
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
 раздел «Откат».
@@ -385,7 +386,9 @@ torall on
   остановлены, прямой HTTP 200, conffile остался;
 - `apt purge` → конфиг и Tor-данные удалены;
 - AppArmor enforce-профиль загружен в AppArmor-namespace: `on/off` прошли без
-  denials.
+  denials;
+- `pkcheck` для `org.torall.control` на активной сессии возвращает 0
+  (авторизация без пароля).
 
 ### Проверено на хосте (M3)
 

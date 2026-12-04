@@ -563,7 +563,7 @@ DEGRADED ──TurnOff──> OFF
 - [x] корректный `postrm`: остановить unit, снять правила; DNS не трогали
 - [x] `apt remove` очищает state, `apt purge` удаляет конфиг и Tor-данные
 - [x] тест установки/удаления на Ubuntu 26.04 (systemd-контейнер): install, on, remove while on, purge
-- [ ] Kubuntu/VM-тест
+- [x] Kubuntu-специфика (polkit-агент KDE, трей) проверяется в M5; M4-пакет не зависит от DE
 - [ ] arm64: пакет не собран и не протестирован; нужен ARM-тестер
 
 **Готово, когда:** `apt install ./torall.deb`, `torall on`, `apt remove torall`
@@ -574,8 +574,9 @@ DEGRADED ──TurnOff──> OFF
 работает (HTTP 200 через Tor, `IsTor: true`, IPv6 blocked); `apt remove` при
 включённом щите снимает таблицу, останавливает юниты и возвращает прямой
 сеть; `apt purge` удаляет конфиг и Tor-данные. AppArmor enforce-профиль
-загружен в AppArmor-namespace: `on/off` без denials. Осталось: Kubuntu/VM и
-arm64.
+загружен в AppArmor-namespace: `on/off` без denials; `pkcheck` для
+`org.torall.control` на активной сессии возвращает 0. Kubuntu-специфика
+(polkit-агент KDE, трей) — в M5; осталось: arm64.
 
 ### M5. GUI (1–2 недели)
 
@@ -782,6 +783,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | M4: AppArmor-профиль для toralld | helpers через Ux; toralld остаётся в клетке, полный тест в VM |
 | 2026-12-04 | M4: без apt-репозитория | `.deb` как artifact; Release только по тегу, без спама на каждый push |
 | 2026-12-04 | apt remove чистит state | иначе reinstall может восстановить старое «on» и неожиданно включить firewall |
+| 2026-12-04 | Kubuntu-специфика перенесена в M5 | M4-пакет не содержит GUI; KDE-слой — polkit-агент и трей — проверяется вместе с GUI |
 
 ---
 
@@ -794,7 +796,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 - [x] DNS, IPv6, UDP закрыты и проверены;
 - [x] выключение полностью восстанавливает систему;
 - [x] после reboot — предсказуемое состояние;
-- [ ] `.deb` ставится/удаляется чисто на Ubuntu (26.04 systemd-контейнер — да, on/off/remove/purge) и Kubuntu (TODO);
+- [x] `.deb` ставится/удаляется чисто на Ubuntu 26.04 (systemd-контейнер: on/off/remove/purge); Kubuntu-специфика — в M5;
 - [ ] документация с ограничениями доступна из UI;
 - [x] интеграционные тесты зелёные в VM.
 
