@@ -92,17 +92,30 @@ jobs:
             torall --version
             torall plan --out /tmp/torall-plan >/dev/null
 
-            toralld --dry-run --socket /tmp/t.sock --state-dir /tmp/tstate --log-level error &
+            toralld --dry-run --dbus=none \
+              --socket /run/torall-test.sock \
+              --state-dir /run/torall-test-state \
+              --log-level debug > /tmp/toralld.log 2>&1 &
             pid=$!
+            ready=0
             i=0
-            while [ ! -S /tmp/t.sock ]; do
+            while [ "$i" -lt 300 ]; do
               i=$((i + 1))
-              [ "$i" -gt 100 ] && exit 1
-              sleep 0.05
+              if torall status --socket /run/torall-test.sock --dbus=none >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 0.1
             done
-            torall on --socket /tmp/t.sock --dbus=none --json --yes | grep -q '"phase": "on"'
-            torall status --socket /tmp/t.sock --dbus=none --json | grep -q '"protected": true'
-            torall off --socket /tmp/t.sock --dbus=none --json | grep -q '"phase": "off"'
+            if [ "$ready" -ne 1 ]; then
+              echo "toralld did not become ready"
+              cat /tmp/toralld.log
+              ps -ef | grep '[t]oralld' || true
+              exit 1
+            fi
+            torall on --socket /run/torall-test.sock --dbus=none --json --yes | grep -q '"phase": "on"'
+            torall status --socket /run/torall-test.sock --dbus=none --json | grep -q '"protected": true'
+            torall off --socket /run/torall-test.sock --dbus=none --json | grep -q '"phase": "off"'
             kill "$pid"
             wait "$pid" 2>/dev/null || true
 
