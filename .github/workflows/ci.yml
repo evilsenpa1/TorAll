@@ -1,0 +1,145 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tor nftables dbus
+
+      - name: Format, vet and test
+        run: make check
+
+      - name: Race detector
+        run: go test -race ./...
+
+      - name: Dry-run over the Unix socket
+        run: make smoke
+
+      - name: Dry-run over D-Bus
+        run: make dbus-smoke
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Resolve package version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.2.0~dev0-1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install nfpm
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build the .deb
+        run: make package
+
+      - name: Inspect the package
+        run: |
+          dpkg-deb --info dist/torall_*.deb
+          dpkg-deb --contents dist/torall_*.deb
+          sha256sum dist/*.deb > dist/SHA256SUMS
+
+      - name: Install and remove in a clean Ubuntu container
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:26.04 bash -c '
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
+            # The Docker image skips man pages and docs via dpkg path-exclude.
+            rm -f /etc/dpkg/dpkg.cfg.d/excludes
+            apt-get update -qq
+            apt-get install -y -qq /dist/torall_*.deb
+            test -x /usr/bin/torall
+            test -x /usr/bin/toralld
+            test -f /usr/share/man/man1/torall.1
+            test -f /etc/dbus-1/system.d/org.torall.conf
+            test -f /usr/share/polkit-1/actions/org.torall.policy
+            test -f /etc/apparmor.d/usr.bin.toralld
+            torall --version
+            torall plan --out /tmp/torall-plan >/dev/null
+
+            toralld --dry-run --socket /tmp/t.sock --state-dir /tmp/tstate --log-level error &
+            pid=$!
+            i=0
+            while [ ! -S /tmp/t.sock ]; do
+              i=$((i + 1))
+              [ "$i" -gt 100 ] && exit 1
+              sleep 0.05
+            done
+            torall on --socket /tmp/t.sock --dbus=none --json --yes | grep -q '"phase": "on"'
+            torall status --socket /tmp/t.sock --dbus=none --json | grep -q '"protected": true'
+            torall off --socket /tmp/t.sock --dbus=none --json | grep -q '"phase": "off"'
+            kill "$pid"
+            wait "$pid" 2>/dev/null || true
+
+            dpkg -r torall
+            test ! -e /usr/bin/torall
+            test -f /etc/torall/config.json
+            dpkg -P torall
+            test ! -e /etc/torall
+          '
+
+      - name: Upload the .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: torall-deb
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: torall-deb
+          path: dist
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          generate_release_notes: true
