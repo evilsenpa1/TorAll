@@ -508,10 +508,22 @@ DEGRADED ──TurnOff──> OFF
   детали, настройки, «О защите», RU/EN.
 - `allow_lan` пока read-only: GUI не может менять `/etc/torall/config.json`
   без root. Уведомления — in-app toast; системные уведомления позже.
-- Сборка: `make gui-build` (CGO, GTK4/WebKitGTK 6.0 dev). Обычный
-  `go build ./...` собирает stub без GTK.
-- Не сделано: `.deb` для `torall-gui`, системные уведомления, редактирование
-  AllowLAN, тест на Kubuntu/Plasma Wayland и HiDPI.
+- Защита от случайного включения:
+  - перед `TurnOn` — отдельное модальное подтверждение с предупреждением;
+  - трей не включает щит одним кликом: открывает окно с подтверждением;
+  - демон всё равно держит `PENDING_CONFIRM` 60 с и откатывается сам;
+  - при `arming`/`pending_confirm` в окне виден recovery-баннер с
+    «Выключить сейчас»;
+  - если нет StatusNotifierItem, закрытие окна завершает приложение, а не
+    прячет его в невидимый процесс;
+  - GUI не трогает KDE/Plasma-конфиги, nftables, DNS и sysctl.
+- Пакет `torall-gui` собирается через nfpm, зависит от `torall`,
+  `libgtk-4-1`, `libwebkitgtk-6.0-4`; ставит `.desktop` и иконку.
+- Сборка: `make gui-build` (CGO, GTK4/WebKitGTK 6.0 dev), пакет —
+  `make package-gui` или `make package-all`. Обычный `go build ./...`
+  собирает stub без GTK.
+- Не сделано: системные уведомления, редактирование AllowLAN, тест на
+  Kubuntu/Plasma Wayland/X11 и HiDPI.
 
 ## 6. План разработки
 
@@ -604,8 +616,9 @@ DEGRADED ──TurnOff──> OFF
 - [x] настройки v1: AllowLAN (read-only), уведомления, «О защите»
 - [x] обработка ошибок и DEGRADED без паники
 - [x] локализация RU/EN, базовая тема и иконка трея
+- [x] защита от случайного включения: модальное подтверждение, трей не включает напрямую, recovery-баннер, «Выключить сейчас»
+- [x] пакет `torall-gui` в .deb
 - [ ] автозапуск (только opt-in, default off) и отдельный режим IPv6 — после v1, с бэкапом и откатом
-- [ ] пакет `torall-gui` в .deb
 - [ ] тест на Kubuntu Plasma Wayland/X11: трей, HiDPI, шрифты
 
 **Готово, когда:** пользователь без терминала включает/выключает щит и видит
@@ -806,6 +819,8 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | apt remove чистит state | иначе reinstall может восстановить старое «on» и неожиданно включить firewall |
 | 2026-12-04 | Kubuntu-специфика перенесена в M5 | M4-пакет не содержит GUI; KDE-слой — polkit-агент и трей — проверяется вместе с GUI |
 | 2026-12-04 | M5: Wails v3.1, статические assets | не тащим Node/Vite в сборку; `internal/gui` тестируется без GTK |
+| 2026-12-04 | GUI: защита от случайного включения | модальное подтверждение, трей не включает напрямую, recovery-баннер и откат через демон |
+| 2026-12-04 | GUI: отдельный пакет `torall-gui` | GTK/WebKit не нужны headless-системам; `torall` остаётся базовым пакетом |
 
 ---
 

@@ -3,14 +3,14 @@
 Один переключатель: включить или выключить прозрачный Tor для всего трафика
 Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечного пользователя.
 
-**Текущий статус: M3 закрыт.** Прозрачный Tor, CLI и привилегированный демон:
-`on`, `off`, `status`, `confirm`, `newnym`, `check`, `logs`, аварийный
-`restore`; `--json` для всех команд, man-страница и CI. Управление — через
+**Текущий статус: M3/M4 закрыты, M5 в работе.** Прозрачный Tor, CLI и
+привилегированный демон: `on`, `off`, `status`, `confirm`, `newnym`, `check`,
+`logs`, аварийный `restore`; `--json`, man-страница и CI. Управление — через
 system D-Bus + polkit без sudo; root-сокет остаётся fallback. `.deb` (M4,
-amd64) проверен в systemd-контейнере Ubuntu 26.04: install, `torall on`,
-remove при включённом щите, purge и AppArmor enforce. GUI-каркас на Wails v3
-собирается и содержит трей, окно, проверку и настройки. Осталось: `.deb` для
-GUI, тест на Kubuntu/Plasma (Wayland/X11, HiDPI, трей) и arm64.
+amd64) проверен в systemd-контейнере Ubuntu 26.04. GUI на Wails v3 собирается
+в отдельный `.deb`: трей, окно, проверка, настройки и защита от случайного
+включения. Осталось: тест на Kubuntu/Plasma (Wayland/X11, HiDPI, трей),
+системные уведомления и arm64.
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
 раздел «Откат».
@@ -255,9 +255,14 @@ go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
 export PATH="$(go env GOPATH)/bin:$PATH"
 
 make package
-ls dist/torall_*.deb
-sudo apt install ./dist/torall_0.2.0~dev0-1_amd64.deb
+make package-gui      # после make gui-build, если нужен GUI
+ls dist/*.deb
+sudo apt install ./dist/torall_0.2.0~dev0-1_amd64.deb \
+                  ./dist/torall-gui_0.2.0~dev0-1_amd64.deb
 ```
+
+`make package-all` собирает GUI-бинарник и оба `.deb` одной командой (нужны
+GTK4/WebKitGTK dev-пакеты).
 
 Версия по умолчанию — `0.2.0~dev0-1`. Для релизной сборки:
 `make package VERSION=0.2.0-1`.
@@ -278,6 +283,13 @@ sudo apt install ./dist/torall_0.2.0~dev0-1_amd64.deb
 - `/usr/share/doc/torall/README.md`, `LICENSE`, `copyright`,
   `emergency-restore.sh`
 
+`torall-gui` дополнительно кладёт:
+
+- `/usr/bin/torall-gui`
+- `/usr/share/applications/torall-gui.desktop`
+- `/usr/share/icons/hicolor/scalable/apps/torall.svg`
+- `/usr/share/man/man1/torall-gui.1`
+
 Пакет **не** включает и **не** запускает сервисы. После установки:
 
 ```bash
@@ -289,9 +301,11 @@ torall on
 
 Удаление:
 
+- `sudo apt remove torall-gui` — только GUI, настройки в
+  `~/.config/torall/gui.json` остаются.
 - `sudo apt remove torall` — останавливает юниты, снимает таблицу `inet torall`,
   очищает state; conffile и Tor-данные остаются.
-- `sudo apt purge torall` — дополнительно удаляет `/etc/torall`,
+- `sudo apt purge torall-gui torall` — дополнительно удаляет `/etc/torall`,
   `/etc/tor/torall`, `/var/lib/torall`, `/var/lib/tor/torall`.
 
 Если после установки `torall on` падает из-за AppArmor, временно отключите
@@ -347,12 +361,24 @@ torall on
 GUI — отдельный непривилегированный процесс на Wails v3.1.0. Он общается с
 демоном только через system D-Bus.
 
+Установка из `.deb`:
+
+```bash
+sudo apt install ./torall_0.2.0~dev0-1_amd64.deb ./torall-gui_0.2.0~dev0-1_amd64.deb
+torall-gui
+```
+
+`torall-gui` зависит от `torall`, `libgtk-4-1` и `libwebkitgtk-6.0-4`.
+Приложение появляется в меню KDE как `TorAll`.
+
 Сборка:
 
 ```bash
 sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
 make gui-build
 make gui-run
+# или сразу оба .deb:
+make package-all
 ```
 
 Что уже есть:
@@ -365,11 +391,24 @@ make gui-run
   root;
 - уведомления пока in-app toast, системные — позже.
 
+### Защита от случайного включения
+
+- Перед `включить` GUI показывает отдельное подтверждение с предупреждением.
+- Трей не включает щит одним кликом: открывает окно с подтверждением.
+- Демон держит `pending_confirm` 60 секунд; без подтверждения щит выключается
+  сам.
+- Если окно открылось при `arming`/`pending_confirm`, виден recovery-баннер с
+  кнопкой «Выключить сейчас».
+- Если в системе нет StatusNotifierItem (например, GNOME без extension),
+  закрытие окна завершает приложение, а не оставляет невидимый процесс.
+- GUI не меняет KDE/Plasma-конфиги, nftables, DNS и sysctl.
+- Аварийный путь остаётся консольным: `sudo torall restore`.
+
 Обычный `go build ./...` собирает stub без GTK, поэтому `make check` не требует
 GUI-библиотек. Для GUI нужен `-tags gui` и CGO.
 
-Пока не сделано: `.deb` для `torall-gui`, системные уведомления, редактирование
-AllowLAN, проверка на Kubuntu Plasma Wayland/X11 и HiDPI.
+Пока не сделано: системные уведомления, редактирование AllowLAN, проверка на
+Kubuntu Plasma Wayland/X11 и HiDPI.
 
 ### Ручной чек-лист (в VM)
 
@@ -575,7 +614,7 @@ internal/state/      state.json / prev.json
 internal/doctor/     диагностика
 internal/dryrun/     фейковые бэкенды для --dry-run
 internal/gui/        headless-логика GUI (без Wails/GTK)
-packaging/           nfpm, systemd units, config, D-Bus/polkit, AppArmor, man, installer
+packaging/           nfpm, systemd, config, D-Bus/polkit, AppArmor, GUI, icons, man
 scripts/             socket/D-Bus smoke, emergency restore
 .github/workflows/   CI
 ```
