@@ -110,6 +110,7 @@ func cmdPlan(args []string) int {
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", config.DefaultPath, "path to config file")
 	outDir := fs.String("out", "", "write generated files to this directory")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -123,7 +124,7 @@ func cmdPlan(args []string) int {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
-	if _, err := os.Stat(*configPath); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(*configPath); errors.Is(err, os.ErrNotExist) && !*asJSON {
 		fmt.Fprintf(os.Stderr, "note: %s not found; using safe defaults\n", *configPath)
 	}
 
@@ -156,6 +157,44 @@ func cmdPlan(args []string) int {
 
 	steps := stepsText(cfg)
 
+	if *outDir != "" {
+		if err := os.MkdirAll(*outDir, 0o700); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		files := map[string][]byte{
+			"torrc":      torrcBytes,
+			"torall.nft": rules,
+			"steps.txt":  []byte(steps),
+		}
+		for name, data := range files {
+			if err := os.WriteFile(filepath.Join(*outDir, name), data, 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				return 1
+			}
+		}
+	}
+
+	if *asJSON {
+		return printJSON(planOutput{
+			Applied:         false,
+			Instance:        cfg.Instance,
+			TorUser:         cfg.TorUser(),
+			TorUID:          uid,
+			TorUserResolved: resolved,
+			TransPort:       cfg.TransPort,
+			DNSPort:         cfg.DNSPort,
+			ControlPort:     cfg.ControlPort,
+			AllowLAN:        cfg.AllowLAN,
+			ConfigPath:      *configPath,
+			TorrcPath:       cfg.TorrcPath(),
+			Torrc:           string(torrcBytes),
+			NFTables:        string(rules),
+			Steps:           steps,
+			OutDir:          *outDir,
+		})
+	}
+
 	fmt.Println("TorAll plan — nothing is applied")
 	fmt.Println()
 	fmt.Printf("  instance:     %s\n", cfg.Instance)
@@ -176,23 +215,7 @@ func cmdPlan(args []string) int {
 	fmt.Printf("== nftables: table inet %s ==\n%s\n", firewall.Table, rules)
 	fmt.Printf("== what `torall on` will do ==\n%s\n", steps)
 	fmt.Println("Nothing was applied. Firewall, DNS and sysctl state are unchanged.")
-
 	if *outDir != "" {
-		if err := os.MkdirAll(*outDir, 0o700); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		files := map[string][]byte{
-			"torrc":      torrcBytes,
-			"torall.nft": rules,
-			"steps.txt":  []byte(steps),
-		}
-		for name, data := range files {
-			if err := os.WriteFile(filepath.Join(*outDir, name), data, 0o600); err != nil {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				return 1
-			}
-		}
 		fmt.Printf("Wrote torrc, torall.nft and steps.txt to %s\n", *outDir)
 	}
 
@@ -203,6 +226,7 @@ func cmdDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", config.DefaultPath, "path to config file")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -214,6 +238,17 @@ func cmdDoctor(args []string) int {
 	}
 
 	report := doctor.Run(context.Background(), cfg)
+	out := makeDoctorOutput(report)
+
+	if *asJSON {
+		if code := printJSON(out); code != 0 {
+			return code
+		}
+		if out.Failed > 0 {
+			return 1
+		}
+		return 0
+	}
 
 	fmt.Printf("TorAll doctor — %s\n\n", report.OS)
 	var fails, warns int
@@ -239,6 +274,7 @@ func cmdRestore(args []string) int {
 	configPath := fs.String("config", config.DefaultPath, "path to config file")
 	dryRun := fs.Bool("dry-run", false, "only print what would be done")
 	emergency := fs.Bool("emergency", false, "non-interactive mode for systemd OnFailure")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -261,6 +297,18 @@ func cmdRestore(args []string) int {
 	}
 
 	if *dryRun {
+		if *asJSON {
+			quoted := make([]string, 0, len(commands))
+			for _, c := range commands {
+				quoted = append(quoted, strings.Join(c, " "))
+			}
+			return printJSON(restoreOutput{
+				DryRun:     true,
+				Applied:    false,
+				Commands:   quoted,
+				StateFiles: stateFiles,
+			})
+		}
 		for _, c := range commands {
 			fmt.Printf("$ %s\n", strings.Join(c, " "))
 		}
@@ -281,33 +329,52 @@ func cmdRestore(args []string) int {
 		return 1
 	}
 
+	out := restoreOutput{Applied: true}
 	for _, c := range commands {
-		fmt.Printf("$ %s\n", strings.Join(c, " "))
+		step := restoreStep{Command: strings.Join(c, " ")}
+		if !*asJSON {
+			fmt.Printf("$ %s\n", step.Command)
+		}
 		cmd := exec.Command(c[0], c[1:]...)
-		out, err := cmd.CombinedOutput()
+		raw, err := cmd.CombinedOutput()
+		step.Output = strings.TrimSpace(string(raw))
 		if err != nil {
 			// Idempotent by design: nothing to remove is not a failure.
-			fmt.Printf("  skipped: %v\n", err)
-			if s := strings.TrimSpace(string(out)); s != "" {
-				fmt.Printf("  %s\n", s)
+			step.Error = err.Error()
+			if !*asJSON {
+				fmt.Printf("  skipped: %v\n", err)
+				if step.Output != "" {
+					fmt.Printf("  %s\n", step.Output)
+				}
 			}
-			continue
+		} else if !*asJSON && step.Output != "" {
+			fmt.Printf("  %s\n", step.Output)
 		}
-		if s := strings.TrimSpace(string(out)); s != "" {
-			fmt.Printf("  %s\n", s)
-		}
+		out.Steps = append(out.Steps, step)
 	}
 	// If the daemon refused to stop, kill it so it cannot reapply the rules.
 	if exec.Command("systemctl", "is-active", "--quiet", cfg.DaemonUnit()).Run() == nil {
-		fmt.Println("daemon is still active; sending SIGKILL")
+		out.DaemonKilled = true
+		if !*asJSON {
+			fmt.Println("daemon is still active; sending SIGKILL")
+		}
 		_ = exec.Command("systemctl", "kill", "--signal=KILL", cfg.DaemonUnit()).Run()
 		time.Sleep(500 * time.Millisecond)
 	}
 
 	for _, f := range stateFiles {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Printf("  warning: remove %s: %v\n", f, err)
+			out.Warnings = append(out.Warnings, fmt.Sprintf("remove %s: %v", f, err))
+			if !*asJSON {
+				fmt.Printf("  warning: remove %s: %v\n", f, err)
+			}
+			continue
 		}
+		out.StateFilesRemoved = append(out.StateFilesRemoved, f)
+	}
+
+	if *asJSON {
+		return printJSON(out)
 	}
 
 	if !*emergency {
@@ -403,6 +470,7 @@ func cmdOn(args []string) int {
 	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
 	allowRemote := fs.Bool("allow-remote", false, "allow enabling over SSH")
 	yes := fs.Bool("yes", false, "confirm immediately after the shield is applied")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	timeout := fs.Duration("timeout", 180*time.Second, "how long to wait for bootstrap")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -427,7 +495,9 @@ func cmdOn(args []string) int {
 		return reportCallError(err)
 	}
 
-	fmt.Println("Arming: blocking traffic, starting Tor and waiting for bootstrap...")
+	if !*asJSON {
+		fmt.Println("Arming: blocking traffic, starting Tor and waiting for bootstrap...")
+	}
 	st, err := waitForPhase(ctx, c, time.Second)
 	if err != nil {
 		return reportCallError(err)
@@ -435,14 +505,31 @@ func cmdOn(args []string) int {
 
 	switch st.Phase {
 	case "on":
+		if *asJSON {
+			return printJSON(st)
+		}
 		fmt.Println("Shield is ON.")
 		printStatus(st)
 		return 0
 	case "pending_confirm":
-		if *yes || !isTerminal() {
-			if *yes {
-				return doConfirm(ctx, c)
+		if *yes {
+			// Confirm with a fresh budget: bootstrap may have consumed most of
+			// the --timeout window.
+			confirmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if !*asJSON {
+				return doConfirm(confirmCtx, c, false)
 			}
+			st, err = c.Confirm(confirmCtx)
+			if err != nil {
+				return reportCallError(err)
+			}
+			return printJSON(st)
+		}
+		if *asJSON {
+			return printJSON(st)
+		}
+		if !isTerminal() {
 			fmt.Println("Shield is applied and waiting for confirmation.")
 			fmt.Printf("Run `torall confirm` within %ds to keep it, or `torall off` to roll back.\n", st.ConfirmSecondsLeft)
 			printStatus(st)
@@ -454,11 +541,17 @@ func cmdOn(args []string) int {
 		_, _ = fmt.Fscanln(os.Stdin, &answer)
 		answer = strings.ToLower(strings.TrimSpace(answer))
 		if answer == "y" || answer == "yes" || answer == "д" || answer == "да" {
-			return doConfirm(ctx, c)
+			return doConfirm(ctx, c, false)
 		}
-		return doOff(ctx, c)
+		return doOff(ctx, c, false)
 	default:
 		fmt.Fprintf(os.Stderr, "enable did not finish: phase=%s error=%s\n", st.Phase, st.LastError)
+		if *asJSON {
+			if code := printJSON(st); code != 0 {
+				return code
+			}
+			return 1
+		}
 		printStatus(st)
 		return 1
 	}
@@ -469,6 +562,7 @@ func cmdOff(args []string) int {
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
 	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -479,7 +573,7 @@ func cmdOff(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	return doOff(ctx, c)
+	return doOff(ctx, c, *asJSON)
 }
 
 func cmdStatus(args []string) int {
@@ -502,13 +596,7 @@ func cmdStatus(args []string) int {
 	}
 
 	if *asJSON {
-		b, err := json.MarshalIndent(st, "", "  ")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		fmt.Println(string(b))
-		return 0
+		return printJSON(st)
 	}
 	printStatus(st)
 	return 0
@@ -519,6 +607,7 @@ func cmdConfirm(args []string) int {
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
 	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -533,6 +622,9 @@ func cmdConfirm(args []string) int {
 	if err != nil {
 		return reportCallError(err)
 	}
+	if *asJSON {
+		return printJSON(st)
+	}
 	fmt.Println("Shield confirmed.")
 	printStatus(st)
 	return 0
@@ -543,6 +635,7 @@ func cmdNewNym(args []string) int {
 	fs.SetOutput(os.Stderr)
 	socket := fs.String("socket", defaultSocket, "daemon control socket")
 	dbusMode := fs.String("dbus", "auto", "auto, system, session or none")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -558,6 +651,9 @@ func cmdNewNym(args []string) int {
 		return reportCallError(err)
 	}
 
+	if *asJSON {
+		return printJSON(st)
+	}
 	fmt.Println("Requested new Tor circuits.")
 	fmt.Println("Existing tabs/connections keep their old circuits; reload the page or open a new tab.")
 	fmt.Println("The exit may stay the same; repeat after 10 seconds if you need a different one.")
@@ -579,12 +675,9 @@ func cmdCheck(args []string) int {
 	r := checks.New().Diagnose(ctx)
 
 	if *asJSON {
-		b, err := json.MarshalIndent(r, "", "  ")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
+		if code := printJSON(r); code != 0 {
+			return code
 		}
-		fmt.Println(string(b))
 	} else {
 		printReport(r)
 	}
@@ -601,6 +694,7 @@ func cmdLogs(args []string) int {
 	var lines int
 	fs.IntVar(&lines, "lines", 50, "number of journal lines")
 	fs.IntVar(&lines, "n", 50, "alias for -lines")
+	asJSON := fs.Bool("json", false, "print machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -617,26 +711,47 @@ func cmdLogs(args []string) int {
 		}
 		return 1
 	}
+
+	if *asJSON {
+		trimmed := strings.TrimRight(string(out), "\r\n")
+		logLines := []string{}
+		if trimmed != "" {
+			logLines = strings.Split(trimmed, "\n")
+		}
+		return printJSON(logsOutput{Lines: logLines})
+	}
 	fmt.Print(string(out))
 	return 0
 }
 
-func doConfirm(ctx context.Context, c ctl) int {
+func doConfirm(ctx context.Context, c ctl, asJSON bool) int {
 	st, err := c.Confirm(ctx)
 	if err != nil {
 		return reportCallError(err)
+	}
+	if asJSON {
+		return printJSON(st)
 	}
 	fmt.Println("Shield is ON.")
 	printStatus(st)
 	return 0
 }
 
-func doOff(ctx context.Context, c ctl) int {
+func doOff(ctx context.Context, c ctl, asJSON bool) int {
 	st, err := c.TurnOff(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		if asJSON {
+			if code := printJSON(st); code != 0 {
+				return code
+			}
+			return 1
+		}
 		printStatus(st)
 		return 1
+	}
+	if asJSON {
+		return printJSON(st)
 	}
 	fmt.Println("Shield is OFF.")
 	printStatus(st)
@@ -659,6 +774,91 @@ func waitForPhase(ctx context.Context, c ctl, every time.Duration) (engine.Statu
 		case <-time.After(every):
 		}
 	}
+}
+
+// planOutput is the machine-readable form of `torall plan`.
+type planOutput struct {
+	Applied         bool   `json:"applied"`
+	Instance        string `json:"instance"`
+	TorUser         string `json:"tor_user"`
+	TorUID          uint32 `json:"tor_uid"`
+	TorUserResolved bool   `json:"tor_user_resolved"`
+	TransPort       int    `json:"trans_port"`
+	DNSPort         int    `json:"dns_port"`
+	ControlPort     int    `json:"control_port"`
+	AllowLAN        bool   `json:"allow_lan"`
+	ConfigPath      string `json:"config_path"`
+	TorrcPath       string `json:"torrc_path"`
+	Torrc           string `json:"torrc"`
+	NFTables        string `json:"nftables"`
+	Steps           string `json:"steps"`
+	OutDir          string `json:"out_dir,omitempty"`
+}
+
+type doctorCheckOutput struct {
+	Name   string `json:"name"`
+	Level  string `json:"level"`
+	Detail string `json:"detail"`
+}
+
+type doctorOutput struct {
+	OS       string              `json:"os"`
+	Checks   []doctorCheckOutput `json:"checks"`
+	Failed   int                 `json:"failed"`
+	Warnings int                 `json:"warnings"`
+}
+
+func makeDoctorOutput(r doctor.Report) doctorOutput {
+	out := doctorOutput{OS: r.OS, Checks: make([]doctorCheckOutput, 0, len(r.Checks))}
+	for _, c := range r.Checks {
+		out.Checks = append(out.Checks, doctorCheckOutput{
+			Name:   c.Name,
+			Level:  c.Level.String(),
+			Detail: c.Detail,
+		})
+		switch c.Level {
+		case doctor.Fail:
+			out.Failed++
+		case doctor.Warn:
+			out.Warnings++
+		}
+	}
+	return out
+}
+
+type logsOutput struct {
+	Lines []string `json:"lines"`
+}
+
+type restoreStep struct {
+	Command string `json:"command"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+type restoreOutput struct {
+	DryRun            bool          `json:"dry_run"`
+	Applied           bool          `json:"applied"`
+	Commands          []string      `json:"commands,omitempty"`
+	Steps             []restoreStep `json:"steps,omitempty"`
+	StateFiles        []string      `json:"state_files,omitempty"`
+	StateFilesRemoved []string      `json:"state_files_removed,omitempty"`
+	DaemonKilled      bool          `json:"daemon_killed,omitempty"`
+	Warnings          []string      `json:"warnings,omitempty"`
+}
+
+// printJSON writes one indented JSON document to stdout. In --json mode stdout
+// must contain only this document; human progress goes to stderr or is
+// suppressed.
+func printJSON(v any) int {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	return 0
 }
 
 func printStatus(st engine.Status) {
