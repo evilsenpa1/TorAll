@@ -1,5 +1,7 @@
 # TorAll
 
+[Русский](README.md) | [English](README.en.md) | [中文](README.zh-CN.md)
+
 Один переключатель: включить или выключить прозрачный Tor для всего трафика
 Ubuntu/Kubuntu. Без консолей, torrc и nftables для конечного пользователя.
 
@@ -294,8 +296,8 @@ GTK4/WebKitGTK dev-пакеты).
 - `/usr/lib/torall/on-failure.sh`
 - `/etc/apparmor.d/usr.bin.toralld`
 - `/usr/share/man/man1/torall.1`
-- `/usr/share/doc/torall/README.md`, `LICENSE`, `copyright`,
-  `emergency-restore.sh`
+- `/usr/share/doc/torall/README.md`, `README.en.md`, `README.zh-CN.md`,
+  `LICENSE`, `copyright`, `emergency-restore.sh`
 
 `torall-gui` дополнительно кладёт:
 

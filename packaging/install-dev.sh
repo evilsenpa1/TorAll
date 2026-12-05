@@ -28,6 +28,8 @@ install -m 0755 "$src/packaging/on-failure.sh" /usr/lib/torall/on-failure.sh
 install -m 0755 "$src/bin/torall" /usr/bin/torall
 install -m 0755 "$src/bin/toralld" /usr/bin/toralld
 install -m 0644 "$src/README.md" /usr/share/doc/torall/README.md
+install -m 0644 "$src/README.en.md" /usr/share/doc/torall/README.en.md
+install -m 0644 "$src/README.zh-CN.md" /usr/share/doc/torall/README.zh-CN.md
 install -m 0644 "$src/LICENSE" /usr/share/doc/torall/LICENSE
 install -m 0644 "$src/packaging/copyright" /usr/share/doc/torall/copyright
 install -m 0644 "$src/packaging/man/torall.1" /usr/share/man/man1/torall.1
