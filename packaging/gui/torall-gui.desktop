@@ -7,4 +7,4 @@ Icon=torall
 Terminal=false
 Categories=Network;Security;
 Keywords=tor;privacy;anonymity;firewall;
-StartupWMClass=TorAll
+StartupWMClass=torall-gui

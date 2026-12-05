@@ -15,6 +15,8 @@ import (
 	"image/png"
 	"log/slog"
 	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -106,12 +108,10 @@ func main() {
 	svc := &GuiService{Service: core}
 	defer core.Close()
 
-	trayOK := statusNotifierAvailable()
+	trayOK := trayUsable(log)
 	svc.SetTrayAvailable(trayOK)
-	if !trayOK {
-		log.Warn("no StatusNotifierItem host; window close will quit instead of hiding")
-	}
 
+	var windowPtr atomic.Pointer[application.WebviewWindow]
 	app := application.New(application.Options{
 		Name:        "TorAll",
 		Description: "One-switch transparent Tor shield",
@@ -123,6 +123,17 @@ func main() {
 		},
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyAccessory,
+		},
+		// A second launch (for example from GNOME Activities after the window
+		// was hidden) must bring the existing window back instead of leaving
+		// the user with an orphaned process.
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "org.torall.TorAll",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				if w := windowPtr.Load(); w != nil {
+					showWindow(w)
+				}
+			},
 		},
 	})
 
@@ -136,6 +147,7 @@ func main() {
 		BackgroundColour: application.NewRGB(15, 18, 24),
 		URL:              "/",
 	})
+	windowPtr.Store(window)
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if trayOK {
 			window.Hide()
@@ -151,6 +163,10 @@ func main() {
 	if trayOK {
 		tray := app.SystemTray.New()
 		tray.SetIcon(trayIcon())
+		// SetLabel becomes the StatusNotifierItem Id/Title. Without it Wails
+		// falls back to "Wails", which confuses AppIndicator hosts that map
+		// the item back to a desktop entry.
+		tray.SetLabel("TorAll")
 		tray.SetTooltip("TorAll")
 		tray.OnClick(func() { toggleWindow(window) })
 
@@ -226,6 +242,38 @@ func monitor(app *application.App, svc *GuiService, statusItem, toggleItem *appl
 		}
 		last = st.Phase
 	}
+}
+
+// trayOverrideEnv forces the tray decision: 1/true/on or 0/false/off.
+const trayOverrideEnv = "TORALL_GUI_TRAY"
+
+// trayUsable decides whether the window may hide to a tray icon. A live
+// StatusNotifierWatcher is necessary but not sufficient: GNOME has no native
+// tray, and the Ubuntu AppIndicator extension shipped with Ubuntu 26.04
+// (GNOME Shell 50) is known to register items and then drop them. Hiding the
+// window there leaves an invisible process, so GNOME runs window-only unless
+// the user explicitly opts in.
+func trayUsable(log *slog.Logger) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(trayOverrideEnv))) {
+	case "1", "true", "yes", "on":
+		log.Info("tray forced by " + trayOverrideEnv)
+		return statusNotifierAvailable()
+	case "0", "false", "no", "off":
+		log.Info("tray disabled by " + trayOverrideEnv)
+		return false
+	}
+
+	if gui.TrayUnsupportedByDesktop() {
+		log.Warn("GNOME session detected; running window-only",
+			"reason", "GNOME has no native tray and the Ubuntu 26.04 AppIndicator extension can drop items",
+			"override", trayOverrideEnv+"=1")
+		return false
+	}
+	if !statusNotifierAvailable() {
+		log.Warn("no StatusNotifierItem host; window close will quit instead of hiding")
+		return false
+	}
+	return true
 }
 
 func statusNotifierAvailable() bool {
