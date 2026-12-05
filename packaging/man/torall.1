@@ -81,7 +81,7 @@ delete
 .B "table inet torall" ,
 stop
 .BR torall-tor ,
-and clear
+and clear the persisted state in
 .IR /var/lib/torall .
 It does not need the daemon or a valid configuration and is safe to run at
 any time.
@@ -213,7 +213,8 @@ sudo systemctl stop torall-tor
 .RE
 .PP
 The nftables table lives only in the kernel and does not survive a reboot.
-TorAll does not enable its units at boot.
+TorAll does not enable its units at boot by default; boot autostart is an
+explicit opt-in switch in the GUI.
 .SH LIMITATIONS
 Transparent Tor does not make a regular browser anonymous: cookies, browser
 fingerprints and WebRTC remain. UDP does not go through Tor, so QUIC/HTTP3,

@@ -8,7 +8,7 @@
 Любой агент/разработчик перед изменениями читает его целиком и обновляет при
 смене решений (раздел «Журнал решений»).
 
-Дата фиксации: 2026-12-04.
+Дата фиксации: 2026-12-05.
 
 ---
 
@@ -82,6 +82,7 @@ TorAll — десктопное приложение для Ubuntu и Kubuntu, �
 | D31 | `toralld` стартует по D-Bus activation при первом GUI/CLI-запросе; по умолчанию автозапуска при boot нет | зафиксировано |
 | D32 | Закрытие GUI не меняет состояние щита; `ON` остаётся `ON` | зафиксировано |
 | D33 | Boot autostart: opt-in unit + marker; firewall до `network-online`, auto-confirm после проверок, при ошибке откат | выполнено в M5 |
+| D34 | GNOME: GUI по умолчанию без трея (только окно), close завершает GUI, щит не меняется; `TORALL_GUI_TRAY=1` — opt-in | выполнено в M5 |
 
 Если агент хочет изменить любой пункт — сначала обновляет таблицу и журнал
 решений, потом код.
@@ -392,7 +393,8 @@ DEGRADED ──TurnOff──> OFF
 1. Проверить окружение (root, tor, nft, systemd, пользователь `debian-tor`).
 2. Подготовить `/etc/tor/<instance>` и `/var/lib/tor/<instance>`, права.
 3. Сгенерировать torrc, `tor --verify-config` от имени `debian-tor`.
-4. Проверить свободность портов 9040/9053/9051.
+4. Проверить свободность портов 9040/9053/9051 (сейчас это делает
+   `torall doctor`; демон полагается на ошибку запуска Tor и откат).
 5. Сгенерировать nft с реальным UID `debian-tor`, `nft -c -f`.
 6. Применить nft. С этой секунды трафик заблокирован (fail-closed).
 7. Запустить `torall-tor.service`, дождаться 100% bootstrap (таймаут ~120 с).
@@ -432,10 +434,11 @@ DEGRADED ──TurnOff──> OFF
 - проверено: `make check`, `make smoke`, `make dbus-smoke`,
   `go test -race ./...`.
 
-Не сделано: GUI, arm64-пакет, полный VM-тест `.deb` с AppArmor, мосты,
-профили. M3 установлен и проверен на хосте пользователя 2026-12-03; `.deb`
-собран и проверен на install/remove в контейнере Ubuntu 26.04 2026-12-04;
-на рабочей машине автором изменения не применялись.
+Не сделано на момент M3: arm64-пакет, полный VM-тест `.deb` с AppArmor,
+мосты, профили. GUI сделан в M5. M3 установлен и проверен на хосте
+пользователя 2026-12-03; `.deb` собран и проверен на install/remove в
+контейнере Ubuntu 26.04 2026-12-04; на рабочей машине автором изменения не
+применялись.
 
 #### Проверено в KVM VM (Ubuntu 26.04.1, 2026-12-03)
 
@@ -477,7 +480,9 @@ DEGRADED ──TurnOff──> OFF
 ### 5.7 Защита от самоблокировки
 
 - если `SSH_CONNECTION`/`SSH_TTY` видны, CLI отказывается включать без
-  `--allow-remote`; демон повторно проверяет это поле;
+  `--allow-remote`; по root-сокету демон повторно проверяет переданный флаг.
+  D-Bus-путь защищён polkit: неактивная SSH-сессия получает отказ ещё до
+  вызова `TurnOn`;
 - после применения — `PENDING_CONFIRM` на 60 с, иначе автоматический откат;
 - таймер и подтверждение видны в CLI (`torall status`, `torall confirm`);
 - `OnFailure=torall-restore.service` запускает guard: он ждёт 30–35 с,
@@ -490,15 +495,19 @@ DEGRADED ──TurnOff──> OFF
 
 ### 5.8 Проверки («Проверить защиту»)
 
+Сейчас реализовано в `torall check` и в проверках после `on`:
+
 - `https://check.torproject.org/api/ip` → `IsTor: true`;
 - DNS-запрос через системный резолвер → отвечает;
 - IPv6: попытка соединения наружу → недоступно;
-- `torall check` делает это вручную и показывает exit IP, DNS/IPv6 и
-  HTTP timings;
-- UDP: пробный пакет → нет ответа;
+- HTTP timings и exit IP для ручной диагностики.
+
+Пока не реализовано (не выдавать за готовое в UI/README):
+
+- UDP-проба: пробный пакет → нет ответа;
 - `ss -tunp`: нет established-соединений с внешними адресами, кроме процессов
   Tor;
-- nft: таблица существует, счётчики растут.
+- nft: счётчики таблицы растут.
 
 Проверки должны быть безопасными: не делать «контрольную утечку» спецом.
 
@@ -511,7 +520,17 @@ DEGRADED ──TurnOff──> OFF
 - `internal/gui` — headless-сервис без Wails/GTK: D-Bus-клиент, проверки,
   настройки, тесты.
 - Трей: статус, вкл/выкл, открыть, проверить, выход. Закрытие окна прячет
-  его в трей.
+  его в трей, но только когда трей реально доступен. SNI `Id`/`Title`
+  заполняются (`SetLabel("TorAll")`), чтобы AppIndicator-хосты не получали
+  безымянный элемент.
+- GNOME: GUI по умолчанию работает **только окном** и не создаёт трей.
+  Причина: в GNOME Shell нет нативного трея, а Ubuntu 26.04 (GNOME 50)
+  использует AppIndicator extension, который регистрирует элементы и затем
+  теряет их (`ubuntu/gnome-shell-extension-appindicator#628`). Скрытие окна
+  там оставило бы невидимый процесс. Закрытие окна завершает GUI, но не
+  меняет щит. `TORALL_GUI_TRAY=1` принудительно включает трей, если у
+  пользователя исправленный extension. Второй запуск использует
+  single-instance и показывает уже открытое окно.
 - Окно: большой тумблер, честные фазы, подтверждение, отчёт проверки,
   детали, настройки, «О защите», RU/EN.
 - Закрытие окна GUI **не меняет состояние щита**: если было `ON`, Tor
@@ -538,7 +557,8 @@ DEGRADED ──TurnOff──> OFF
   `make package-gui` или `make package-all`. Обычный `go build ./...`
   собирает stub без GTK.
 - Не сделано: системные уведомления, редактирование AllowLAN, stock Kubuntu
-  ISO, Plasma Wayland и HiDPI.
+  ISO, Plasma Wayland и HiDPI. GNOME покрыт только оконным режимом; трей
+  зависит от исправности AppIndicator extension в дистрибутиве.
 
 ### 5.10 Tor Browser (M6, Q5)
 
@@ -659,7 +679,9 @@ TransPort — получится Tor over Tor или поломка. Прост�
 - [x] автозапуск: отдельный opt-in переключатель, default off; firewall до `network-online`, auto-confirm после проверок, проверено в systemd-контейнере
 - [ ] отдельный режим IPv6 — после v1, с бэкапом и откатом
 - [x] тест GUI/трея на рабочем KDE: Ubuntu 26.04 + kubuntu-desktop, Plasma 6.6.7, X11
+- [x] GNOME: оконный режим без невидимого трея, single-instance, `TORALL_GUI_TRAY`
 - [ ] stock Kubuntu ISO и Plasma Wayland: трей, HiDPI, шрифты
+- [ ] stock Ubuntu GNOME/Wayland: окно, закрытие, polkit (трей — после фикса AppIndicator)
 
 **Готово, когда:** пользователь без терминала включает/выключает щит и видит
 честный статус; при падении Tor видит «заблокировано», а не «всё ок».
@@ -758,8 +780,8 @@ root:
 ```bash
 mkdir -p /tmp/opencode/go-toolchain
 curl -L https://go.dev/dl/go1.27.4.linux-amd64.tar.gz \
-  | tar -xz -C /tmp/opencode/go-toolchain
-export PATH=/tmp/opencode/go-toolchain/go/bin:$PATH
+  | tar -xz --strip-components=1 -C /tmp/opencode/go-toolchain
+export PATH=/tmp/opencode/go-toolchain/bin:$PATH
 ```
 
 (Версию брать актуальную с https://go.dev/dl/. Для сборки .deb нужен root или
@@ -868,6 +890,8 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 | 2026-12-04 | Закрытие GUI не меняет щит | защита от случайного слёта с Tor; OFF только явной командой |
 | 2026-12-04 | Q5: Tor Browser — отдельный режим | свой Tor у Tor Browser конфликтует с прозрачным; вариант cgroup/SocksPort/off решается в M6 |
 | 2026-12-04 | Автозапуск щита при boot | opt-in переключатель; unit до network-online, auto-confirm; проверено в systemd-контейнере: после restart on, IsTor true |
+| 2026-12-05 | GNOME: GUI только окном, без трея | в GNOME нет нативного трея, а AppIndicator extension в Ubuntu 26.04 теряет элементы; скрытие окна оставляло невидимый процесс. `TORALL_GUI_TRAY=1` — opt-in |
+| 2026-12-05 | GUI single-instance + SNI label | повторный запуск показывает скрытое окно; `SetLabel("TorAll")` не даёт AppIndicator-хостам безымянный `Id` |
 
 ---
 
@@ -880,7 +904,7 @@ unshare -rn nft -c -f - < /tmp/torall-plan/torall.nft
 - [x] DNS, IPv6, UDP закрыты и проверены;
 - [x] выключение полностью восстанавливает систему;
 - [x] после reboot — предсказуемое состояние;
-- [x] `.deb` ставится/удаляется чисто на Ubuntu 26.04 (systemd-контейнер: on/off/remove/purge); KDE/Plasma проверен на рабочем десктопе X11, stock Kubuntu/Wayland — TODO;
+- [x] `.deb` ставится/удаляется чисто на Ubuntu 26.04 (systemd-контейнер: on/off/remove/purge); KDE/Plasma проверен на рабочем десктопе X11; stock Kubuntu/Wayland и GNOME/Wayland — TODO (GNOME работает в оконном режиме без трея);
 - [x] документация с ограничениями доступна из UI (раздел «О защите»);
 - [x] интеграционные тесты зелёные в VM.
 

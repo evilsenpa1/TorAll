@@ -13,9 +13,10 @@ system D-Bus + polkit without sudo; the root socket remains a fallback. The
 Wails v3 GUI is built into a separate `.deb`: tray, window, check, settings, and
 protection against accidental activation. The GUI and tray have been tested on
 a working KDE desktop (Ubuntu 26.04 + kubuntu-desktop, Plasma 6.6.7, X11);
-opt-in autostart has been tested in a systemd container. Remaining: stock
-Kubuntu/Plasma Wayland and HiDPI, system notifications, Tor Browser mode, and
-arm64.
+opt-in autostart has been tested in a systemd container. On GNOME the GUI
+deliberately runs window-only, without a tray (see "GNOME" below). Remaining:
+stock Kubuntu/Plasma Wayland and HiDPI, system notifications, Tor Browser mode,
+and arm64.
 
 Applying changes modifies real nftables rules. Before turning it on, read the
 "Rollback" section.
@@ -243,7 +244,7 @@ The transport can be selected explicitly:
 
 ```bash
 torall status --dbus=system   # system bus + polkit
-torall status --dbus=none     # root socket only
+sudo torall status --dbus=none   # root socket only (needs root)
 torall status --socket /tmp/torall.sock --dbus=none  # dry-run
 ```
 
@@ -437,11 +438,36 @@ What is already there:
 - **Closing the window does not change the state of the shield.** If Tor was on,
   it stays on. This is deliberate: an accidentally closed GUI must not reset
   protection. Turning it off is only via the explicit toggle/`torall off`.
-- If the system has no StatusNotifierItem (for example, GNOME without an
-  extension), closing the window quits the application instead of leaving an
-  invisible process.
+- If the tray is unavailable (GNOME, or no StatusNotifierItem host), closing
+  the window quits the application instead of leaving an invisible process.
 - The GUI does not change KDE/Plasma configs, nftables, DNS, or sysctl.
 - The emergency path remains console-based: `sudo torall restore`.
+
+### GNOME
+
+GNOME Shell has no native tray: icons come from an AppIndicator/
+KStatusNotifierItem extension. On Ubuntu 26.04 (GNOME Shell 50) that extension
+is currently unreliable — an item registers and is then dropped
+(`ubuntu/gnome-shell-extension-appindicator#628`), so tray icons disappear in
+many applications.
+
+To avoid an invisible process, `torall-gui` runs **window-only** on GNOME by
+default:
+
+- no tray is created;
+- closing the window quits the GUI (the shield itself is unchanged: if it was
+  `ON`, it stays `ON`);
+- launching it again from the app grid reopens the window (single instance);
+- `TORALL_GUI_TRAY=1 torall-gui` enables the tray if you have a fixed
+  AppIndicator extension or another working StatusNotifierItem host.
+
+Check the extension with
+`gnome-extensions list --enabled | grep -i appindicator`. On Ubuntu 26.04 it
+comes from the `gnome-shell-ubuntu-extensions` package.
+
+On Kubuntu/Plasma, XFCE, and other desktops with a working StatusNotifierItem
+the tray works as before. This is a GNOME/Ubuntu limitation, not a shield one:
+`toralld`, nftables, and Tor do not depend on the desktop environment.
 
 ### Autostart at boot
 
@@ -482,8 +508,9 @@ GUI. Until then, use Tor Browser separately, without the shield enabled.
 A regular `go build ./...` builds a stub without GTK, so `make check` does not
 require GUI libraries. The GUI requires `-tags gui` and CGO.
 
-Not done yet: system notifications, editing AllowLAN, testing on Kubuntu Plasma
-Wayland/X11 and HiDPI.
+Not done yet: system notifications, editing AllowLAN, a stock Kubuntu ISO,
+Plasma Wayland, and HiDPI. GNOME is covered only in window-only mode: its tray
+is absent for the reasons above.
 
 ### Tested on a working KDE (M5)
 
@@ -497,7 +524,9 @@ Wayland/X11 and HiDPI.
 - closing the window does not turn off the shield.
 
 This is not a stock Kubuntu ISO and not a Wayland session: those should be
-tested separately, but for M5 the KDE specifics are already covered.
+tested separately, but for M5 the KDE specifics are already covered. GNOME was
+not tested as a tray environment: the GUI runs window-only there (see "GNOME"),
+and the tray depends on the state of the distribution's AppIndicator extension.
 
 ### Tested: autostart at boot
 

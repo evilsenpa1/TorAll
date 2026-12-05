@@ -22,7 +22,9 @@ description: |
   .
   The GUI is unprivileged and talks to toralld over the system D-Bus. It shows
   the honest shield state, toggles the shield, runs the client-side protection
-  check and keeps a tray icon. Closing the window hides it to the tray.
+  check and keeps a tray icon where the desktop supports StatusNotifierItem.
+  Closing the window hides it to the tray; on GNOME the GUI runs window-only
+  and closing quits, leaving the shield state unchanged.
   .
   This package does not start or enable any service.
 

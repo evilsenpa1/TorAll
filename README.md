@@ -13,7 +13,8 @@ amd64) проверен в systemd-контейнере Ubuntu 26.04. GUI на W
 в отдельный `.deb`: трей, окно, проверка, настройки и защита от случайного
 включения. GUI и трей проверены на рабочем KDE (Ubuntu 26.04 +
 kubuntu-desktop, Plasma 6.6.7, X11); opt-in автозапуск проверен в
-systemd-контейнере. Осталось: stock Kubuntu/Plasma Wayland и HiDPI,
+systemd-контейнере. На GNOME GUI сознательно работает в оконном режиме без
+трея (см. «GNOME» ниже). Осталось: stock Kubuntu/Plasma Wayland и HiDPI,
 системные уведомления, режим Tor Browser и arm64.
 
 Применение меняет реальные правила nftables. Перед включением прочитайте
@@ -239,7 +240,7 @@ Root всегда может пользоваться Unix-сокетом: `sudo
 
 ```bash
 torall status --dbus=system   # system bus + polkit
-torall status --dbus=none     # только root-сокет
+sudo torall status --dbus=none   # только root-сокет (нужен root)
 torall status --socket /tmp/torall.sock --dbus=none  # dry-run
 ```
 
@@ -431,10 +432,35 @@ make package-all
 - **Закрытие окна не меняет состояние щита.** Если Tor был включён, он
   остаётся включённым. Это специально: случайно закрытая GUI не должна
   сбрасывать защиту. Выключение — только явный тумблер/`torall off`.
-- Если в системе нет StatusNotifierItem (например, GNOME без extension),
+- Если трей недоступен (GNOME, либо в системе нет StatusNotifierItem),
   закрытие окна завершает приложение, а не оставляет невидимый процесс.
 - GUI не меняет KDE/Plasma-конфиги, nftables, DNS и sysctl.
 - Аварийный путь остаётся консольным: `sudo torall restore`.
+
+### GNOME
+
+В GNOME Shell нет собственного трея: иконки показывает расширение
+AppIndicator/KStatusNotifierItem. В Ubuntu 26.04 (GNOME Shell 50) это
+расширение сейчас нестабильно — элемент регистрируется и тут же пропадает
+(`ubuntu/gnome-shell-extension-appindicator#628`), поэтому трей-иконки
+пропадают у многих приложений.
+
+Чтобы не оставить невидимый процесс, `torall-gui` на GNOME по умолчанию
+работает **только окном**:
+
+- трей не создаётся;
+- закрытие окна завершает GUI (сам щит при этом не меняется: если был `ON`,
+  он остаётся `ON`);
+- повторный запуск из меню приложений снова открывает окно (single instance);
+- `TORALL_GUI_TRAY=1 torall-gui` включает трей, если у вас исправленный
+  AppIndicator extension или другой рабочий StatusNotifierItem host.
+
+Проверить расширение: `gnome-extensions list --enabled | grep -i appindicator`.
+В Ubuntu 26.04 его поставляет пакет `gnome-shell-ubuntu-extensions`.
+
+На Kubuntu/Plasma, XFCE и других DE с рабочим StatusNotifierItem трей
+работает как раньше. Это ограничение GNOME/Ubuntu, а не щита: `toralld`,
+nftables и Tor от рабочего окружения не зависят.
 
 ### Автозапуск при загрузке
 
@@ -473,8 +499,9 @@ Tor или поломка. Поэтому «просто запустить вм
 Обычный `go build ./...` собирает stub без GTK, поэтому `make check` не требует
 GUI-библиотек. Для GUI нужен `-tags gui` и CGO.
 
-Пока не сделано: системные уведомления, редактирование AllowLAN, проверка на
-Kubuntu Plasma Wayland/X11 и HiDPI.
+Пока не сделано: системные уведомления, редактирование AllowLAN, stock
+Kubuntu ISO, Plasma Wayland и HiDPI. GNOME проверен только как оконный режим:
+трея там нет по причинам выше.
 
 ### Проверено на рабочем KDE (M5)
 
@@ -487,7 +514,9 @@ Kubuntu Plasma Wayland/X11 и HiDPI.
 - закрытие окна не выключает щит.
 
 Это не stock Kubuntu ISO и не Wayland-сессия: их стоит проверить отдельно, но
-для M5 KDE-специфика уже покрыта.
+для M5 KDE-специфика уже покрыта. GNOME отдельно не тестировался: там GUI
+работает в оконном режиме (см. «GNOME» выше), а трей зависит от состояния
+AppIndicator extension в дистрибутиве.
 
 ### Проверено: автозапуск при загрузке
 

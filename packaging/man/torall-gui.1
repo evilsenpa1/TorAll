@@ -15,11 +15,20 @@ The process talks to
 over the system D-Bus. It never edits nftables, torrc, DNS or sysctl itself;
 polkit authorizes state-changing calls for the active desktop session.
 .PP
-Closing the window hides it to the system tray. Use
+When a working StatusNotifierItem host is present, closing the window hides it
+to the system tray; use
 .I Quit
-in the tray menu to stop the process.
+in the tray menu to stop the process. Without a usable tray (for example on
+GNOME), closing the window quits the GUI and leaves the shield state unchanged.
+.PP
+On GNOME the program runs window-only by default, because GNOME Shell has no
+native tray and the Ubuntu AppIndicator extension can drop items. Set
+.BR TORALL_GUI_TRAY=1
+in the environment to force the tray when a fixed extension is installed.
 .SH OPTIONS
-The program takes no command-line options.
+The program takes no command-line options. Behaviour is controlled by the
+.B TORALL_GUI_TRAY
+environment variable (1/true/on or 0/false/off).
 .SH FILES
 .TP
 .I ~/.config/torall/gui.json

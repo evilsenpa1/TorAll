@@ -4,7 +4,7 @@
 
 一个开关：为 Ubuntu/Kubuntu 的全部流量开启或关闭透明 Tor。最终用户无需接触控制台、torrc 和 nftables。
 
-**当前状态：M3/M4 已完成，M5 进行中。** 透明 Tor、CLI 和特权守护进程：`on`、`off`、`status`、`confirm`、`newnym`、`check`、`logs`、应急 `restore`；`--json`、man 手册页和 CI。通过 system D-Bus + polkit 在无需 sudo 的情况下进行管理；root 套接字仍作为 fallback。`.deb`（M4，amd64）已在 Ubuntu 26.04 的 systemd 容器中验证。基于 Wails v3 的 GUI 单独打包为 `.deb`：托盘、窗口、检查、设置以及防止误开启的保护。GUI 和托盘已在真实 KDE 环境（Ubuntu 26.04 + kubuntu-desktop，Plasma 6.6.7，X11）中验证；opt-in 自启动已在 systemd 容器中验证。仍待完成：stock Kubuntu/Plasma Wayland 和 HiDPI、系统通知、Tor Browser 模式以及 arm64。
+**当前状态：M3/M4 已完成，M5 进行中。** 透明 Tor、CLI 和特权守护进程：`on`、`off`、`status`、`confirm`、`newnym`、`check`、`logs`、应急 `restore`；`--json`、man 手册页和 CI。通过 system D-Bus + polkit 在无需 sudo 的情况下进行管理；root 套接字仍作为 fallback。`.deb`（M4，amd64）已在 Ubuntu 26.04 的 systemd 容器中验证。基于 Wails v3 的 GUI 单独打包为 `.deb`：托盘、窗口、检查、设置以及防止误开启的保护。GUI 和托盘已在真实 KDE 环境（Ubuntu 26.04 + kubuntu-desktop，Plasma 6.6.7，X11）中验证；opt-in 自启动已在 systemd 容器中验证。在 GNOME 上，GUI 有意以无托盘的纯窗口模式运行（见下文「GNOME」）。仍待完成：stock Kubuntu/Plasma Wayland 和 HiDPI、系统通知、Tor Browser 模式以及 arm64。
 
 应用会修改真实的 nftables 规则。开启前请阅读「回滚」一节。
 
@@ -196,7 +196,7 @@ sudo torall restore --dry-run --json
 
 ```bash
 torall status --dbus=system   # system bus + polkit
-torall status --dbus=none     # 仅 root 套接字
+sudo torall status --dbus=none   # 仅 root 套接字（需要 root）
 torall status --socket /tmp/torall.sock --dbus=none  # dry-run
 ```
 
@@ -359,9 +359,24 @@ make package-all
 - 守护进程保持 `pending_confirm` 60 秒；如果没有确认，防护会自动关闭。
 - 如果在 `arming`/`pending_confirm` 时打开窗口，会看到带有「立即关闭」按钮的恢复横幅。
 - **关闭窗口不会改变防护状态。** 如果 Tor 原本已开启，它会保持开启。这是有意为之：意外关闭 GUI 不应重置防护。关闭只能通过显式开关/`torall off`。
-- 如果系统中没有 StatusNotifierItem（例如未安装扩展的 GNOME），关闭窗口会退出应用，而不是留下一个不可见的进程。
+- 如果托盘不可用（GNOME，或系统没有 StatusNotifierItem），关闭窗口会退出应用，而不是留下一个不可见的进程。
 - GUI 不会修改 KDE/Plasma 配置、nftables、DNS 和 sysctl。
 - 应急路径仍然是控制台方式：`sudo torall restore`。
+
+### GNOME
+
+GNOME Shell 没有原生托盘：图标由 AppIndicator/KStatusNotifierItem 扩展提供。在 Ubuntu 26.04（GNOME Shell 50）中该扩展目前不稳定——条目注册后会被丢弃（`ubuntu/gnome-shell-extension-appindicator#628`），因此许多应用的托盘图标会消失。
+
+为了避免留下不可见的进程，`torall-gui` 在 GNOME 上默认以**纯窗口模式**运行：
+
+- 不创建托盘；
+- 关闭窗口会退出 GUI（防护本身不变：如果原来是 `ON`，仍然是 `ON`）；
+- 从应用菜单再次启动会重新打开窗口（single instance）；
+- 如果你有修复后的 AppIndicator 扩展或其他可用的 StatusNotifierItem host，可用 `TORALL_GUI_TRAY=1 torall-gui` 启用托盘。
+
+检查扩展：`gnome-extensions list --enabled | grep -i appindicator`。在 Ubuntu 26.04 中它由 `gnome-shell-ubuntu-extensions` 软件包提供。
+
+在 Kubuntu/Plasma、XFCE 等具有可用 StatusNotifierItem 的桌面上，托盘照常工作。这是 GNOME/Ubuntu 的限制，与防护无关：`toralld`、nftables 和 Tor 不依赖桌面环境。
 
 ### 开机自启动
 
@@ -394,7 +409,7 @@ GUI 设置中的单独开关。默认**关闭**。
 
 普通的 `go build ./...` 会构建不带 GTK 的 stub，因此 `make check` 不需要 GUI 库。构建 GUI 需要 `-tags gui` 和 CGO。
 
-尚未完成：系统通知、AllowLAN 编辑、在 Kubuntu Plasma Wayland/X11 和 HiDPI 上的测试。
+尚未完成：系统通知、AllowLAN 编辑、stock Kubuntu ISO、Plasma Wayland 和 HiDPI。GNOME 仅覆盖纯窗口模式：出于上述原因，那里没有托盘。
 
 ### 在真实 KDE 上验证（M5）
 
@@ -406,7 +421,7 @@ GUI 设置中的单独开关。默认**关闭**。
 - polkit 路径 `org.torall.control` 对活跃会话通过；
 - 关闭窗口不会关闭防护。
 
-这不是 stock Kubuntu ISO，也不是 Wayland 会话：它们应单独验证，但对 M5 而言 KDE 相关部分已经覆盖。
+这不是 stock Kubuntu ISO，也不是 Wayland 会话：它们应单独验证，但对 M5 而言 KDE 相关部分已经覆盖。GNOME 未作为托盘环境测试：GUI 在那里以纯窗口模式运行（见「GNOME」），托盘取决于发行版 AppIndicator 扩展的状态。
 
 ### 已验证：开机自启动
 
