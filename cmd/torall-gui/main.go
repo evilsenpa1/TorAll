@@ -31,7 +31,7 @@ import (
 //go:embed all:assets
 var assets embed.FS
 
-const appVersion = "0.2.0-dev"
+const appVersion = "0.2.0"
 
 // GuiService is the Wails-facing wrapper around gui.Service. Keeping the
 // wrappers in package main makes the generated binding names stable

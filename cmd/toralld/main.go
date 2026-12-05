@@ -26,7 +26,7 @@ import (
 	"torall/internal/torctl"
 )
 
-const version = "0.2.0-dev"
+const version = "0.2.0"
 
 // daemonControl is the engine plus the boot-autostart preference exposed over
 // D-Bus.

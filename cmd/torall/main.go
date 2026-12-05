@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	version       = "0.2.0-dev"
+	version       = "0.2.0"
 	defaultSocket = "/run/torall/control.sock"
 	// previewUID is used only when rendering a plan before the tor package
 	// exists. It is "nobody", never root, and never applied.
